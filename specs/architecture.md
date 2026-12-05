@@ -36,8 +36,10 @@ Terraform Registry standard module layout:
 main.tf, variables.tf, outputs.tf, versions.tf, ...   # module at repo root
 examples/
 ├── consolidated-starter/    # minimal single-location starter (the cost-floor rung)
+├── ondemand-no-sql/         # on-demand, no SQL database, state bucket (nothing at rest)
 ├── split-production/        # full split topology, IAP ingress
 └── private-proxy/           # split, private ingress behind a proxying service
+tests/                       # offline `tofu test` suites (mocked providers)
 kit/                         # deployment kit — see specs/deployment-kit.md
 specs/  plans/               # specops
 ```
@@ -52,8 +54,9 @@ specs/  plans/               # specops
 ## CI
 
 Every PR runs: `tofu fmt -check -recursive`, `tofu validate` at root and in each
-example, and `tofu plan` of each example against a sandbox project when credentials
-are available. A release is a semver tag on `main`.
+example, `tofu test` (offline, mocked providers, under `tests/`), and
+`tofu plan` of each example against a sandbox project when credentials are
+available. A release is a semver tag on `main`.
 
 ## Versioning & distribution
 

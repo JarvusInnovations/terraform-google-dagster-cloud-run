@@ -97,7 +97,7 @@ modes in dollars with assumptions
 ([cost transparency](principles.md#cost-transparency-over-cost-marketing)).
 Consolidated-mode default sizing targets ~1 vCPU total (greenfield starter), not
 parity with a loaded split deployment. On-demand shares that sizing; its floor is
-the Cloud SQL instance alone.
+the Cloud SQL instance alone, or stored objects alone without Cloud SQL.
 
 ## Ingress postures (webserver)
 
