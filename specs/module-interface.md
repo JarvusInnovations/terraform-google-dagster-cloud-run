@@ -154,6 +154,12 @@ storage needs. Two shapes are supported, and the consumer may use either alone:
 
 ### Cloud SQL (set `cloud_sql_connection_name`)
 
+Whether Cloud SQL is wired is decided at plan time from
+`cloud_sql_connection_name != null`. A connection name from an instance created in
+the same apply is unknown at plan, so `use_cloud_sql` (default null = infer) lets
+the consumer state it explicitly; `true` without a connection name, or `false` with
+one, fails at plan time.
+
 The module targets a Cloud SQL Postgres instance the consumer provides and supports
 two database-provisioning modes:
 
