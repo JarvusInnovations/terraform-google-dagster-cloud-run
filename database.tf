@@ -25,5 +25,7 @@ resource "google_sql_user" "dagster" {
 # Local to extract instance name from connection name
 locals {
   # Connection name format: project:region:instance (null without Cloud SQL)
-  cloud_sql_instance_name = local.uses_cloud_sql ? element(split(":", var.cloud_sql_connection_name), 2) : null
+  # try(): on a use_cloud_sql/connection-name conflict, leave the explanation
+  # to the precondition on google_service_account.dagster.
+  cloud_sql_instance_name = local.uses_cloud_sql ? try(element(split(":", var.cloud_sql_connection_name), 2), null) : null
 }

@@ -21,6 +21,12 @@ variable "cloud_sql_connection_name" {
   default     = null
 }
 
+variable "use_cloud_sql" {
+  description = "Whether to wire Cloud SQL. Null (default) infers it from cloud_sql_connection_name != null. Set true when the connection name is only known after apply (e.g. the instance is created in the same configuration, or is being replaced): count/for_each cannot branch on an unknown value."
+  type        = bool
+  default     = null
+}
+
 variable "name_prefix" {
   description = "Prefix for every project-unique name the module creates (Cloud Run services, Worker Pool and Jobs, service account IDs, secret IDs, bucket names), so two instances can share one project. The default reproduces the historical names exactly. It is also the primary service account ID, so it must be 6-20 characters."
   type        = string

@@ -10,6 +10,10 @@ resource "google_service_account" "dagster" {
   # configuration, and a failed precondition stops the plan.
   lifecycle {
     precondition {
+      condition     = local.uses_cloud_sql == (var.cloud_sql_connection_name != null)
+      error_message = "use_cloud_sql conflicts with cloud_sql_connection_name: use_cloud_sql = true requires a connection name, and use_cloud_sql = false requires it to be null."
+    }
+    precondition {
       condition     = local.uses_cloud_sql || var.manage_database != true
       error_message = "manage_database = true requires cloud_sql_connection_name. Leave manage_database unset (or false) when running without Cloud SQL."
     }

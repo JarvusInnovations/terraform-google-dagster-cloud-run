@@ -39,12 +39,15 @@ locals {
   # Run storage. Cloud SQL is optional: with no connection name the module
   # creates nothing SQL-related (see database.tf, secrets.tf, iam.tf) and the
   # images' dagster.yaml configures a storage backend that needs no database.
-  uses_cloud_sql  = var.cloud_sql_connection_name != null
+  # var.use_cloud_sql exists because count/for_each need a value known at
+  # plan time, and a connection name from a resource created in the same
+  # apply is not.
+  uses_cloud_sql  = var.use_cloud_sql != null ? var.use_cloud_sql : var.cloud_sql_connection_name != null
   manage_database = coalesce(var.manage_database, local.uses_cloud_sql)
 
   # Database connection string for Unix socket
   # Cloud Run mounts Cloud SQL at /cloudsql/{connection_name}
-  db_socket_path = local.uses_cloud_sql ? "/cloudsql/${var.cloud_sql_connection_name}" : null
+  db_socket_path = local.uses_cloud_sql ? try("/cloudsql/${var.cloud_sql_connection_name}", null) : null
 
   # Secret-backed DAGSTER_POSTGRES_URL env (env name -> secret ID), empty without
   # Cloud SQL. Every component and the run-worker Job iterate this.
