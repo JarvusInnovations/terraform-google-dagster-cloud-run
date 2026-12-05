@@ -61,7 +61,8 @@ run "split_with_sql_keeps_resource_set_and_names" {
       google_cloud_run_v2_worker_pool.daemon[0].name == "dagster-daemon" &&
       google_cloud_run_v2_service.code_server["pipeline"].name == "dagster-code-server-pipeline" &&
       google_cloud_run_v2_job.run_worker["pipeline"].name == "dagster-run-worker-pipeline" &&
-      google_storage_bucket.logs[0].name == "dagster-logs-example-project"
+      google_storage_bucket.logs[0].name == "dagster-logs-example-project" &&
+      google_storage_bucket.logs[0].public_access_prevention == "enforced"
     )
     error_message = "Default name_prefix must reproduce the historical resource names."
   }
