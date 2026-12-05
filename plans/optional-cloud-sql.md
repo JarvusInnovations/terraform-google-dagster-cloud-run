@@ -1,5 +1,6 @@
 ---
-status: in-progress
+status: done
+pr: 8
 depends: [external-database-mode, on-demand-mode]
 specs:
   - specs/module-interface.md
@@ -70,7 +71,7 @@ Out of scope: shipping or naming any particular object-storage Dagster backend
       split / consolidated / on-demand / external-db configurations is identical
       to `main` except for the `[0]` index on newly-counted singletons, each
       covered by a `moved` block
-- [ ] First real apply of an `on-demand` no-SQL instance (`cloud_sql_connection_name`
+- [x] First real apply of an `on-demand` no-SQL instance (`cloud_sql_connection_name`
       null, `state_bucket` created, non-default `name_prefix`, daemon sidecar, one
       `wake_schedules` cron): resources create cleanly, the service runs
       webserver + code server + daemon, a run executes as a Cloud Run Job to
@@ -87,3 +88,32 @@ Out of scope: shipping or naming any particular object-storage Dagster backend
 - **Wake jobs with IAP enabled** — the module grants the invoker SA `run.invoker`
   and, when IAP is on, `iap.httpsResourceAccessor`; whether a Cloud Scheduler OIDC
   token passes Cloud Run's direct IAP is unverified.
+
+## Notes
+
+- CI's first offline plan of `consolidated-starter` failed with "Invalid count
+  argument": a connection name from an instance created in the same apply is
+  unknown at plan, so `!= null` cannot gate `count`. Fixed with `use_cloud_sql`
+  (null = infer); the examples that create an instance set it to `true`.
+- A real apply (caller pinned at 6d00750, fresh project, on-demand, no Cloud SQL,
+  created state bucket, non-default `name_prefix`, daemon sidecar, one wake cron)
+  created the module's 20 resources cleanly; the service came up with all three
+  containers, a run succeeded as a Cloud Run Job, and the daemons reported
+  healthy. The wake job was created; its firing was not part of the report.
+- That caller surfaced two doc/config gaps fixed before merge: `project_number`
+  is IAP-only and its `google_project` read needs the Cloud Resource Manager
+  API; the module-created logs bucket now enforces public access prevention
+  (an in-place update for existing deployments, not a replace).
+- `moved.tf` was verified offline only (mocked-plan address diff against
+  `main`); OpenTofu test runs cannot share state across module sources, so no
+  offline state migration was exercised.
+
+## Follow-ups
+
+- **Real plan of an existing Cloud SQL caller** — confirm moves only (plus the
+  logs-bucket in-place update) before the release tag.
+- **`ondemand_daemon = "none"` apply** — confirm Cloud Run accepts
+  request-based billing across the multi-container Service and runs launch
+  from the webserver with the default run coordinator.
+- **Wake job with IAP enabled** — confirm a Cloud Scheduler OIDC token passes
+  Cloud Run's direct IAP with the granted `iap.httpsResourceAccessor`.
