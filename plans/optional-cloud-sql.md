@@ -57,12 +57,12 @@ Out of scope: shipping or naming any particular object-storage Dagster backend
 
 ## Validation
 
-- [ ] `tofu fmt -check -recursive`, `tofu validate` at root and in every example
-- [ ] `tofu test` (mocked providers) covers: SQL set (resource set and containers
+- [x] `tofu fmt -check -recursive`, `tofu validate` at root and in every example
+- [x] `tofu test` (mocked providers) covers: SQL set (resource set and containers
       unchanged), SQL null (no SQL resources, no proxy, no Postgres env), state
       bucket (existing and created), name prefix, daemon none, wake schedules,
       conflicting-input preconditions
-- [ ] With SQL set and new inputs at their defaults, a verbose mocked plan of
+- [x] With SQL set and new inputs at their defaults, a verbose mocked plan of
       split / consolidated / on-demand / external-db configurations is identical
       to `main` except for the `[0]` index on newly-counted singletons, each
       covered by a `moved` block
