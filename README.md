@@ -14,11 +14,13 @@ serverless, no GKE cluster, no VMs.
 | Dagster daemon | Worker Pool (singleton) |
 | Code server(s) | Service per code location (internal gRPC, port 3030) |
 | Run workers | Job per code location, launched per-run by [`dagster-contrib-gcp`](https://github.com/dagster-io/community-integrations/tree/main/libraries/dagster-contrib-gcp)'s `CloudRunRunLauncher` |
-| Run/event storage | Cloud SQL Postgres. The *instance* is always yours to provide (`cloud_sql_connection_name`); **by default the module provisions the database + user inside it**. Set `manage_database = false` + `db_password` when the database + user are provisioned externally too (e.g. a multi-tenant shared instance) |
+| Run/event storage | Either Cloud SQL Postgres or no SQL database at all (see [Running without Cloud SQL](#running-without-cloud-sql)). For Cloud SQL the *instance* is yours to provide (`cloud_sql_connection_name`); **by default the module provisions the database + user inside it**. Set `manage_database = false` + `db_password` when the database + user are provisioned externally too (e.g. a multi-tenant shared instance) |
 
 The module also creates per-code-location service accounts with least-privilege
-IAM, Secret Manager plumbing for the Postgres URL, a compute-logs bucket, and
-(optionally) per-run-worker GCS HMAC keys for DuckDB/dbt-duckdb `gs://` writes.
+IAM, Secret Manager plumbing for the Postgres URL (with Cloud SQL), a
+compute-logs bucket, and optionally a state bucket for object-storage run
+storage, Cloud Scheduler wake-ups for `on-demand` mode, and per-run-worker GCS
+HMAC keys for DuckDB/dbt-duckdb `gs://` writes.
 
 ## Usage
 
@@ -30,7 +32,7 @@ module "dagster" {
 
   project_id                = var.project_id
   region                    = "us-central1"
-  cloud_sql_connection_name = google_sql_database_instance.dagster.connection_name
+  cloud_sql_connection_name = google_sql_database_instance.dagster.connection_name # or omit: see "Running without Cloud SQL"
 
   deployment_mode = "consolidated" # or "split"
 
@@ -51,9 +53,10 @@ module "dagster" {
 }
 ```
 
-Start from [`examples/`](examples/): `consolidated-starter` (minimal, cheapest),
-`split-production` (IAP, multi-location-ready), `private-proxy` (UI behind your
-own reverse proxy).
+Start from [`examples/`](examples/): `consolidated-starter` (minimal, cheapest
+with Cloud SQL), `ondemand-no-sql` (scale to zero, no SQL database: nothing
+at rest), `split-production` (IAP, multi-location-ready), `private-proxy` (UI
+behind your own reverse proxy).
 
 ## Deployment modes
 
@@ -65,7 +68,7 @@ across modes.
 | --- | --- | --- |
 | `split` (default) | Webserver Service (0→N) + daemon Worker Pool + code-server Service per location | ~$100/mo in practice: the always-on daemon (~$64) keeps the "scale-to-zero" code server permanently warm (~30s gRPC polls) |
 | `consolidated` | Webserver + daemon + code server as three containers in **one** always-on Service; single code location only (enforced at plan time) | ~$65–70/mo at the default 1.25 vCPU / 2.25Gi sizing (incl. the Cloud SQL Auth Proxy sidecar) |
-| `on-demand` | Same single-instance topology as `consolidated`, but `min = 0` — scales to zero when idle, cold-starts on the next UI visit; schedules/sensors only fire while awake | ~$0/mo Cloud Run at idle; Cloud SQL remains |
+| `on-demand` | Same single-instance topology as `consolidated`, but `min = 0` — scales to zero when idle, cold-starts on the next UI visit; schedules/sensors only fire while awake (see [`wake_schedules`](#schedules-in-on-demand-mode)) | ~$0/mo Cloud Run at idle; Cloud SQL remains if used, otherwise only stored objects |
 
 \* us-central1, instance-based billing, no committed-use discount. **Break-even:
 consolidated only saves money at roughly ≤1.5 vCPU total.** Sized up to
@@ -77,7 +80,108 @@ Consolidated-mode constraints (enforced/encoded by the module):
 rollout can still briefly overlap old/new instances), instance-based billing on
 every container (request-based billing starves the daemon sidecar between UI
 requests), startup ordering via container dependencies + a gRPC startup probe,
-and the code server reached over `localhost:3030`.
+and the code server reached over `localhost:3030`. Without Cloud SQL the
+proxy sidecar is not created, so the default sizing totals 1 vCPU / 2Gi.
+
+## Running without Cloud SQL
+
+Leave `cloud_sql_connection_name` unset (it defaults to `null`) to run Dagster
+on a storage backend that needs no SQL database, for example one that keeps
+its run, event-log and schedule state in object storage. Paired with
+`deployment_mode = "on-demand"`, the whole instance then costs nothing at rest
+beyond the objects it stores. Start from
+[`examples/ondemand-no-sql`](examples/ondemand-no-sql/).
+
+Without a connection name the module creates nothing Cloud SQL-related: no
+database or user, no password, no `*-db-password` / `*-postgres-url` secrets
+or their IAM, no `roles/cloudsql.client` grants, no socket volumes, no Auth
+Proxy sidecar, and no `DAGSTER_POSTGRES_URL` in any container.
+`manage_database = true` or a `db_password` without a connection name fails at
+plan time.
+
+### State bucket
+
+`state_bucket` hands a GCS bucket to the storage backend:
+
+```hcl
+state_bucket = { create = true, prefix = "dagster" } # module-created, private
+# or
+state_bucket = { name = "my-existing-bucket" }       # yours
+```
+
+Either way the primary and every run-worker service account get
+`roles/storage.objectUser` on it, and every container and the run-worker Job
+receive `DAGSTER_STATE_BUCKET` (plus `DAGSTER_STATE_PREFIX` when `prefix` is
+set). A created bucket is named `<name_prefix>-state-<project_id>` unless you
+pass `name`, with uniform bucket-level access, public access prevention
+enforced, `force_destroy = false` and **no lifecycle rule**: it holds run
+history. Do not point the storage backend at the logs bucket, which deletes
+objects after 30 days. `state_bucket` also works alongside Cloud SQL.
+
+### What your images and `dagster.yaml` must provide
+
+The module supplies infrastructure only; your images choose the storage:
+
+- The storage backend's package installed in the webserver, daemon and
+  code-server images (run workers use the code-server image).
+- A `dagster.yaml` whose `storage:` block configures that backend, reading
+  `DAGSTER_STATE_BUCKET` / `DAGSTER_STATE_PREFIX` with Dagster's `env:`
+  indirection, in place of the `postgres:` block in
+  [`kit/dagster.yaml.tmpl`](kit/dagster.yaml.tmpl). The run launcher and
+  compute-log blocks stay as they are.
+- With `ondemand_daemon = "none"` (below), the default run coordinator: drop
+  the kit's `QueuedRunCoordinator` block.
+
+### Schedules in on-demand mode
+
+An `on-demand` instance runs its daemon sidecar only while it is up: during a
+UI session and Cloud Run's idle window afterward (about 15 minutes, not
+guaranteed). Schedules and sensors fire only then. To run a schedule
+unattended, wake the instance a few minutes before its cron time:
+
+```hcl
+deployment_mode = "on-demand"
+wake_schedules  = ["55 5 * * *", "55 17 * * *"] # for schedules at 6:00 and 18:00
+wake_time_zone  = "America/New_York"
+```
+
+Each cron string becomes a Cloud Scheduler HTTP job that sends a `GET` to the
+webserver's `/server_info` (under `path_prefix`) with an OIDC token for a
+dedicated invoker service account (`wake_service_account_email` output). That
+account holds only `roles/run.invoker` on the service, plus
+`roles/iap.httpsResourceAccessor` when IAP is on, so waking works with every
+ingress posture. Offsets are yours: the module does not read your Dagster
+schedules. Enable `cloudscheduler.googleapis.com` first, and note that the
+identity running `tofu apply` needs `iam.serviceAccounts.actAs` on the
+invoker account. `wake_schedules` fails at plan time outside `on-demand` or
+with the daemon off.
+
+An idle daemon polls its storage continuously (the run queue, schedule and
+sensor ticks). With request-priced storage such as object storage, an
+instance that never scales to zero turns that polling into a steady bill, so
+run object-storage instances `on-demand` and let them scale to zero between
+wakes.
+
+### Running without the daemon
+
+`ondemand_daemon = "none"` (on-demand only; default `"sidecar"`) drops the
+daemon container. Schedules, sensors, backfills, run monitoring and the queued
+run coordinator then do not work at all, and your `dagster.yaml` must use the
+default run coordinator so the webserver launches runs itself. With no
+background work left, every container switches to request-based billing, so
+the instance is billed only while it serves requests.
+
+## Two instances in one project
+
+`name_prefix` (default `"dagster"`) prefixes every project-unique name the
+module creates: the Cloud Run services, Worker Pool and Jobs, service account
+IDs, Secret Manager secret IDs and bucket names. The default reproduces the
+names earlier releases created, so upgrading renames nothing. A second
+instance sets, for example, `name_prefix = "dagster-demo"`. The prefix is also
+the primary service account ID, so it must be 6–20 characters. Run-worker
+Job names become `<name_prefix>-run-worker-<key>`; update the
+`job_name_by_code_location` map in your `dagster.yaml` to match (see the
+`run_worker_job_names` output).
 
 ## Ingress postures
 
@@ -120,6 +224,15 @@ module deliberately has **no** `lifecycle ignore_changes` on images (it would
 silently break Terraform-mediated deploys). The corollary: an apply with stale
 image variables **rolls your deployment back** — always pass current image
 versions, or keep tfvars pins in sync with your latest release.
+
+## Upgrading: moved resources
+
+Making Cloud SQL optional put `count` on seven Cloud SQL singletons (the
+generated password, both secrets and their versions, the primary SA's secret
+access, and its `cloudsql.client` grant). With `cloud_sql_connection_name`
+set they are the same objects at index `[0]`, and [`moved.tf`](moved.tf)
+records each move, so an upgrade plans as moves only, with no destroy or
+create.
 
 ## Cross-project shared instances
 

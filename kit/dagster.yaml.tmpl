@@ -11,6 +11,10 @@
 # resolve from process environment variables the Terraform module sets on
 # each container at deploy time.
 
+# Postgres on Cloud SQL (the module's cloud_sql_connection_name). Without
+# Cloud SQL, replace this block with your storage backend's config; the
+# module passes its state bucket as DAGSTER_STATE_BUCKET / DAGSTER_STATE_PREFIX
+# (see the README's "Running without Cloud SQL").
 storage:
   postgres:
     postgres_url:
@@ -31,8 +35,9 @@ run_launcher:
       # `location_name` from workspace.yaml — NOT its Dagster module name —
       # because that's what CloudRunRunLauncher looks up the run's code
       # location by at launch time. The VALUE is the Cloud Run run-worker Job
-      # name the Terraform module creates, always `dagster-run-worker-<key>`
-      # (see the module's `run_worker_job_names` output).
+      # name the Terraform module creates, `<name_prefix>-run-worker-<key>`,
+      # i.e. `dagster-run-worker-<key>` at the default name_prefix (see the
+      # module's `run_worker_job_names` output).
       pipeline: dagster-run-worker-pipeline
       # Second code location example — repeat per entry in your Terraform
       # code_locations map:
