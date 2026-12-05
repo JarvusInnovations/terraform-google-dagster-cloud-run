@@ -7,7 +7,7 @@ resource "google_cloud_run_v2_service" "webserver" {
   # Use beta provider for IAP support
   provider = google-beta
 
-  name     = "dagster-webserver"
+  name     = "${var.name_prefix}-webserver"
   location = var.region
   project  = var.project_id
 
@@ -36,11 +36,14 @@ resource "google_cloud_run_v2_service" "webserver" {
       max_instance_count = 2
     }
 
-    # Cloud SQL volume mount for Unix socket connection
-    volumes {
-      name = "cloudsql"
-      cloud_sql_instance {
-        instances = [var.cloud_sql_connection_name]
+    # Cloud SQL volume mount for Unix socket connection (only with Cloud SQL)
+    dynamic "volumes" {
+      for_each = local.cloud_sql_instances
+      content {
+        name = "cloudsql"
+        cloud_sql_instance {
+          instances = [volumes.value]
+        }
       }
     }
 
@@ -56,10 +59,13 @@ resource "google_cloud_run_v2_service" "webserver" {
         var.path_prefix != "" ? ["--path-prefix", var.path_prefix] : []
       )
 
-      # Mount Cloud SQL socket
-      volume_mounts {
-        name       = "cloudsql"
-        mount_path = "/cloudsql"
+      # Mount Cloud SQL socket (only with Cloud SQL)
+      dynamic "volume_mounts" {
+        for_each = local.cloud_sql_instances
+        content {
+          name       = "cloudsql"
+          mount_path = "/cloudsql"
+        }
       }
 
       # Environment variables
@@ -80,13 +86,16 @@ resource "google_cloud_run_v2_service" "webserver" {
         }
       }
 
-      # Database connection URL from Secret Manager (includes password)
-      env {
-        name = "DAGSTER_POSTGRES_URL"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.postgres_url.secret_id
-            version = "latest"
+      # Database connection URL from Secret Manager (includes password); Cloud SQL only
+      dynamic "env" {
+        for_each = local.postgres_secret_env
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
           }
         }
       }

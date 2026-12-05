@@ -10,8 +10,60 @@ variable "region" {
 }
 
 variable "cloud_sql_connection_name" {
-  description = "Cloud SQL instance connection name (project:region:instance)"
+  description = <<-EOT
+    Cloud SQL instance connection name (project:region:instance) for Postgres run
+    storage. Null (the default) runs without any SQL database: no database, user,
+    password, secrets, cloudsql.client grants, socket volumes, proxy sidecar, or
+    DAGSTER_POSTGRES_URL are created. The images' dagster.yaml must then configure
+    a storage backend that needs no SQL database (see state_bucket).
+  EOT
   type        = string
+  default     = null
+}
+
+variable "use_cloud_sql" {
+  description = "Whether to wire Cloud SQL. Null (default) infers it from cloud_sql_connection_name != null. Set true when the connection name is only known after apply (e.g. the instance is created in the same configuration, or is being replaced): count/for_each cannot branch on an unknown value."
+  type        = bool
+  default     = null
+}
+
+variable "name_prefix" {
+  description = "Prefix for every project-unique name the module creates (Cloud Run services, Worker Pool and Jobs, service account IDs, secret IDs, bucket names), so two instances can share one project. The default reproduces the historical names exactly. It is also the primary service account ID, so it must be 6-20 characters."
+  type        = string
+  default     = "dagster"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{4,18}[a-z0-9]$", var.name_prefix))
+    error_message = "name_prefix must be 6-20 characters: a lowercase letter, then lowercase letters, digits or hyphens, not ending in a hyphen."
+  }
+}
+
+variable "state_bucket" {
+  description = <<-EOT
+    Optional GCS bucket for Dagster storage backends that keep state in object
+    storage. Null (default) creates and injects nothing. When set, the primary SA
+    and every run-worker SA get roles/storage.objectUser on the bucket, and every
+    container and run-worker Job receive DAGSTER_STATE_BUCKET (plus
+    DAGSTER_STATE_PREFIX when prefix is set). Fields:
+      - name:   bucket name. Required when create = false; defaults to
+                "<name_prefix>-state-<project_id>" when create = true.
+      - create: create a private bucket (uniform access, public access
+                prevention enforced, no lifecycle delete rule) instead of using
+                an existing one. Default false.
+      - prefix: optional object prefix passed as DAGSTER_STATE_PREFIX.
+    Never point this at the logs bucket: that has a 30-day delete rule.
+  EOT
+  type = object({
+    name   = optional(string)
+    create = optional(bool, false)
+    prefix = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.state_bucket == null || try(var.state_bucket.create || var.state_bucket.name != null, false)
+    error_message = "state_bucket.name is required unless state_bucket.create = true."
+  }
 }
 
 # Generic consumer-domain wiring.
@@ -24,8 +76,8 @@ variable "extra_env" {
   default     = {}
 
   validation {
-    condition     = length(setintersection(keys(var.extra_env), ["GCP_PROJECT_ID", "GCP_REGION", "DAGSTER_HOME", "DAGSTER_LOGS_BUCKET"])) == 0
-    error_message = "extra_env must not override the module-managed env vars GCP_PROJECT_ID, GCP_REGION, DAGSTER_HOME, or DAGSTER_LOGS_BUCKET."
+    condition     = length(setintersection(keys(var.extra_env), ["GCP_PROJECT_ID", "GCP_REGION", "DAGSTER_HOME", "DAGSTER_LOGS_BUCKET", "DAGSTER_STATE_BUCKET", "DAGSTER_STATE_PREFIX"])) == 0
+    error_message = "extra_env must not override the module-managed env vars GCP_PROJECT_ID, GCP_REGION, DAGSTER_HOME, DAGSTER_LOGS_BUCKET, DAGSTER_STATE_BUCKET, or DAGSTER_STATE_PREFIX."
   }
 }
 
@@ -126,9 +178,10 @@ variable "deployment_mode" {
                        next UI visit. Always-allocated CPU while up (including the
                        ~15 min idle window) keeps the daemon reliable during a
                        session. Best for demo / occasional-manual-run instances:
-                       pay only while in use, $0 otherwise (Cloud SQL is then the
-                       dominant remaining cost). Not for scheduled/sensor workloads
-                       — those only fire while someone has the UI open.
+                       pay only while in use, $0 otherwise (Cloud SQL, if used,
+                       is then the dominant remaining cost). Schedules/sensors
+                       only fire while the instance is up — see wake_schedules
+                       and ondemand_daemon.
   EOT
   type        = string
   default     = "split"
@@ -264,7 +317,7 @@ variable "custom_domain" {
 }
 
 variable "project_number" {
-  description = "GCP project number (required for IAP service account)"
+  description = "GCP project number. Used only for IAP (the IAP service agent's invoker binding and the IAP access grants); leave null without IAP. Reading it with a google_project data source needs the Cloud Resource Manager API (cloudresourcemanager.googleapis.com) enabled."
   type        = string
   default     = null
 }
@@ -303,9 +356,9 @@ variable "code_server_min_instances" {
 # --- External database mode (shared-instance tenancy) ------------------------
 
 variable "manage_database" {
-  description = "Create the database + user in the target instance via the Admin API. Set false when the instance is externally provisioned (e.g. a multi-tenant shared instance whose root creates the isolated database + SQL-native user itself — API-created users would carry cloudsqlsuperuser and pierce tenant isolation)."
+  description = "Create the database + user in the target instance via the Admin API. Set false when the instance is externally provisioned (e.g. a multi-tenant shared instance whose root creates the isolated database + SQL-native user itself — API-created users would carry cloudsqlsuperuser and pierce tenant isolation). Null (default) means true when cloud_sql_connection_name is set and false when it is null; true without a connection name fails at plan time."
   type        = bool
-  default     = true
+  default     = null
 }
 
 variable "db_password" {
@@ -328,4 +381,39 @@ variable "consolidated_proxy_resources" {
     memory = optional(string, "256Mi")
   })
   default = {}
+}
+
+# --- On-demand mode extras ---------------------------------------------------
+
+variable "ondemand_daemon" {
+  description = <<-EOT
+    How deployment_mode = "on-demand" runs the Dagster daemon:
+      - "sidecar" (default): a daemon container in the instance, ticking while
+                  the instance is up.
+      - "none":   no daemon. Schedules, sensors, backfills, run monitoring and
+                  the queued run coordinator do not work; the images'
+                  dagster.yaml must use the default run coordinator so the
+                  webserver launches runs directly. The Service switches to
+                  request-based billing (no background work remains).
+    Values other than "sidecar" fail at plan time outside on-demand mode.
+  EOT
+  type        = string
+  default     = "sidecar"
+
+  validation {
+    condition     = contains(["sidecar", "none"], var.ondemand_daemon)
+    error_message = "ondemand_daemon must be \"sidecar\" or \"none\"."
+  }
+}
+
+variable "wake_schedules" {
+  description = "On-demand mode only: cron strings (Cloud Scheduler syntax, in wake_time_zone) at which a Cloud Scheduler job wakes the instance with an authenticated GET of the webserver's /server_info, so the daemon sidecar is up to fire schedules. Offset each entry a few minutes before the Dagster schedule it serves (e.g. \"55 5 * * *\" for a 6:00 schedule). Creates a dedicated invoker service account when non-empty."
+  type        = list(string)
+  default     = []
+}
+
+variable "wake_time_zone" {
+  description = "Time zone (tz database name) for wake_schedules."
+  type        = string
+  default     = "Etc/UTC"
 }

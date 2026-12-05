@@ -1,8 +1,9 @@
 # consolidated-starter
 
 The cheapest way to get Dagster running on Cloud Run: webserver, daemon, and a
-single code server share one always-on Cloud Run Service (~$55/mo at the
-default 1 vCPU / 2.5Gi sizing, on top of the Cloud SQL instance). See the root
+single code server share one always-on Cloud Run Service (~$65–70/mo at the
+default 1.25 vCPU / 2.25Gi sizing including the Cloud SQL Auth Proxy sidecar,
+on top of the Cloud SQL instance). See the root
 README's ["Deployment modes"](../../README.md#deployment-modes) table for how
 this compares to `split` and `on-demand`.
 
@@ -124,7 +125,7 @@ tofu output run_worker_job_names
 # { "pipeline" = "dagster-run-worker-pipeline" }
 ```
 
-It's deterministic (`dagster-run-worker-<key>`), so you can fill in
+It's deterministic (`dagster-run-worker-<key>` at the default `name_prefix`), so you can fill in
 `deploy/dagster.yaml` before the first apply rather than looping back to
 edit it afterward.
 
@@ -140,7 +141,7 @@ again with the new tags.
 
 The webserver is private, so reach it with an authenticated local proxy
 rather than opening the `run.app` URL directly. In `consolidated` mode the
-module always names the Service `dagster`:
+module names the Service after `name_prefix` (default `dagster`):
 
 ```sh
 gcloud run services proxy dagster --region=<region> --project=<project>

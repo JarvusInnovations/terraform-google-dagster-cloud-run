@@ -6,8 +6,8 @@ outputs. Declarative — what must be true, not how resources implement it.
 ## Deployment modes
 
 One `deployment_mode` variable selects the topology (`split`, `consolidated`,
-`on-demand`). Shared infrastructure (Cloud
-SQL, buckets, secrets, service accounts, run-worker Jobs) is identical across modes;
+`on-demand`). Shared infrastructure (run storage — Cloud SQL or a state bucket —
+buckets, secrets, service accounts, run-worker Jobs) is identical across modes;
 switching modes never touches it.
 
 ### `split` (default)
@@ -34,8 +34,8 @@ switching modes never touches it.
   time via precondition ([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)).
 - Webserver and daemon reach the code server at `localhost:3030`; no internal
   code-server Service and no invoker IAM for it exist in this mode.
-- The Cloud SQL socket is provided by an explicit Cloud SQL Auth Proxy sidecar
-  over a shared in-memory volume — Cloud Run's managed Cloud SQL volume does not
+- When Cloud SQL is used, the socket is provided by an explicit Cloud SQL Auth
+  Proxy sidecar over a shared in-memory volume — Cloud Run's managed Cloud SQL volume does not
   function in multi-container services (empirically: the API silently keeps the
   mount on only one container and the socket never materializes), and the
   working v1 annotation path is not settable through the v2 API. Single-container
@@ -55,8 +55,40 @@ switching modes never touches it.
   not CPU, so while up the daemon has full CPU and reliably drains the run queue —
   even if the user closes the tab right after launching a run.
 - Launched runs execute in their own Cloud Run Jobs and continue (writing status
-  to Postgres) after the UI instance scales to zero.
-- ~$0/month Cloud Run cost at idle; Cloud SQL remains the only always-on cost.
+  to run storage) after the UI instance scales to zero.
+- ~$0/month Cloud Run cost at idle; Cloud SQL, when used, remains the only
+  always-on cost. Without Cloud SQL (see [Run storage](#run-storage)) the
+  instance costs nothing at rest beyond stored objects.
+
+#### Daemon switch (`ondemand_daemon`)
+
+- `"sidecar"` (default): the daemon runs as a container in the instance, as above.
+- `"none"`: no daemon container runs. Schedules, sensors, backfills, run
+  monitoring and the queued run coordinator do not work; the consumer's
+  `dagster.yaml` must use the default (immediate) run coordinator so the webserver
+  launches runs directly. With no background work left, every container switches
+  to request-based billing (`cpu_idle = true`), which also lifts the
+  always-allocated "instance total >= 1 vCPU" floor.
+- Any value other than `"sidecar"` outside `on-demand` mode fails at plan time
+  ([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)).
+
+#### Waking for schedules (`wake_schedules`)
+
+Schedules in `on-demand` fire only while the instance is up. The supported pattern
+for a small number of predictable cron times is to wake the instance shortly before
+each one: an optional `wake_schedules` list of cron strings creates one Cloud
+Scheduler HTTP job per entry that `GET`s the webserver's `/server_info` (under
+`path_prefix`) with an OIDC token from a dedicated invoker service account. The
+consumer writes each wake cron already offset (e.g. `"55 5 * * *"` for a 6:00
+schedule); the module does not derive offsets from Dagster schedules. Cloud Run
+keeps an idle instance up for a window (about 15 minutes, not guaranteed), so the
+daemon ticks through the cron time. `wake_schedules` is valid only in `on-demand`
+mode with the daemon sidecar; otherwise it fails at plan time.
+
+An idle daemon polls run storage continuously (run queue, schedule and sensor
+ticks). With request-priced storage such as an object-storage backend, a
+permanently-up daemon generates a steady request bill, so object-storage instances
+should run `on-demand` and be allowed to scale to zero between wakes.
 
 ### Cost documentation
 
@@ -65,7 +97,7 @@ modes in dollars with assumptions
 ([cost transparency](principles.md#cost-transparency-over-cost-marketing)).
 Consolidated-mode default sizing targets ~1 vCPU total (greenfield starter), not
 parity with a loaded split deployment. On-demand shares that sizing; its floor is
-the Cloud SQL instance alone.
+the Cloud SQL instance alone, or stored objects alone without Cloud SQL.
 
 ## Ingress postures (webserver)
 
@@ -102,12 +134,36 @@ contract: the kit templates (`specs/deployment-kit.md`) generate matching
 `workspace.yaml` entries from the same location keys, and the module README states
 the rule. A mismatch fails loudly in docs/examples rather than silently in gRPC.
 
-## Database
+## Instance naming
 
-The module targets a Cloud SQL Postgres instance the consumer provides
-(`cloud_sql_connection_name`) and supports two database-provisioning modes:
+`name_prefix` (default `"dagster"`) prefixes every project-unique name the module
+creates — Cloud Run services, Worker Pool and Jobs, service account IDs, Secret
+Manager secret IDs, and bucket names — so two instances can share one project. The
+default reproduces the pre-`name_prefix` names exactly (including the unprefixed
+`dbt-gcs-hmac-*` secret IDs), so existing deployments see no rename. It must be
+6–20 characters (it is itself the primary service account ID): a lowercase
+letter, then lowercase letters, digits or hyphens, not ending in a hyphen.
+Run-worker Job names (`<name_prefix>-run-worker-<key>`) appear in the consumer's
+`dagster.yaml`, so a non-default prefix must be reflected there.
 
-- **Managed (default, `manage_database = true`)** — the module creates the
+## Run storage
+
+Dagster's run, event-log and schedule storage is chosen by the `dagster.yaml` the
+consumer bakes into their images; the module only supplies the infrastructure that
+storage needs. Two shapes are supported, and the consumer may use either alone:
+
+### Cloud SQL (set `cloud_sql_connection_name`)
+
+Whether Cloud SQL is wired is decided at plan time from
+`cloud_sql_connection_name != null`. A connection name from an instance created in
+the same apply is unknown at plan, so `use_cloud_sql` (default null = infer) lets
+the consumer state it explicitly; `true` without a connection name, or `false` with
+one, fails at plan time.
+
+The module targets a Cloud SQL Postgres instance the consumer provides and supports
+two database-provisioning modes:
+
+- **Managed (default, `manage_database` unset or `true`)** — the module creates the
   database and a SQL user in the instance via the Admin API and generates the
   password.
 - **External (`manage_database = false`)** — the database and user are
@@ -117,9 +173,12 @@ The module targets a Cloud SQL Postgres instance the consumer provides
   consumer passes `db_password` (sensitive) and the module only composes the
   connection URL and its Secret Manager plumbing.
 
-In both modes the module owns the `dagster-db-password` / `dagster-postgres-url`
-secrets consumed by every component; the `database_name` output falls back to
-`var.db_name` in external mode.
+In both modes the module owns the `<name_prefix>-db-password` /
+`<name_prefix>-postgres-url` secrets, injects `DAGSTER_POSTGRES_URL` into every
+component and run worker, grants `roles/cloudsql.client`, and provides the socket
+(managed volume in single-container resources, Auth Proxy sidecar in the
+consolidated Service); the `database_name` output falls back to `var.db_name` in
+external mode.
 
 When the instance lives in a **different project** than the deployment (the
 shared-instance pattern), `roles/cloudsql.client` on the *instance's* project is
@@ -128,6 +187,36 @@ grants it only in its own project and cannot reach across. Missing run-worker
 grants fail late and opaquely: runs stick in STARTING while the worker Job dies
 on "socket: No such file or directory" (the underlying 403 is only visible in
 the job's proxy logs).
+
+### No SQL database (`cloud_sql_connection_name = null`, the default)
+
+For storage backends that need no SQL database (for example ones that keep state in
+object storage), so the whole instance costs nothing at rest. With no connection
+name the module creates **nothing** Cloud SQL-related: no database or user, no
+password, no `*-db-password` / `*-postgres-url` secrets or their IAM, no
+`cloudsql.client` grants, no Cloud SQL volumes, no proxy sidecar (and no container
+dependency on it), and no `DAGSTER_POSTGRES_URL` anywhere. `manage_database = true`
+or a `db_password` without a connection name fails at plan time. The consumer's
+images must then carry the storage backend's package and a `dagster.yaml` that
+configures it.
+
+### State bucket (`state_bucket`)
+
+Optional, usable with or without Cloud SQL. `state_bucket = { name, create,
+prefix }`:
+
+- `create = false` (default): `name` is an existing bucket the consumer owns.
+- `create = true`: the module creates a private bucket (`name`, defaulting to
+  `<name_prefix>-state-<project_id>`) with uniform bucket-level access, public
+  access prevention enforced, `force_destroy = false`, and **no** lifecycle
+  delete rule — it holds run history.
+
+Either way the primary SA and every run-worker SA get `roles/storage.objectUser` on
+it, and every container and the run-worker Job receive `DAGSTER_STATE_BUCKET`
+(plus `DAGSTER_STATE_PREFIX` when `prefix` is set). The logs bucket is never reused
+for state: it carries a 30-day delete rule. Both buckets the module can create
+(logs and state) have uniform bucket-level access and public access prevention
+enforced.
 
 ## Images
 
@@ -142,6 +231,7 @@ pins would roll back deployed images.
 
 - Webserver URL (whichever service carries ingress in the active mode)
 - Cloud SQL instance connection name
+- State bucket name (null when `state_bucket` is unset)
 - Per-location service account emails
 - Per-location run-worker Job names (for `dagster.yaml` run-launcher config)
 - HMAC key references where issued

@@ -22,6 +22,9 @@ jobs:
           tofu init -backend=false -input=false
           tofu validate
 
+      - name: Module tests (mocked providers, no credentials)
+        run: tofu test
+
       - name: Validate examples
         run: |
           for dir in examples/*/; do
@@ -58,6 +61,16 @@ jobs:
             -var project_id=example-project \
             -var webserver_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-webserver:latest \
             -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest
+
+      - name: On-demand no-SQL plan succeeds
+        working-directory: examples/ondemand-no-sql
+        run: |
+          tofu init -backend=false -input=false
+          tofu plan -input=false \
+            -var project_id=example-project \
+            -var webserver_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-webserver:latest \
+            -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest \
+            -var 'wake_schedules=["55 5 * * *"]'
 
       - name: Single-instance modes reject two code locations (precondition)
         working-directory: examples/consolidated-starter

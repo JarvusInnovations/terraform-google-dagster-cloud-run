@@ -27,6 +27,8 @@ provider "google-beta" {
   region  = var.region
 }
 
+# Project number for IAP only. This read needs the Cloud Resource Manager API
+# (cloudresourcemanager.googleapis.com) enabled on the project.
 data "google_project" "current" {
   project_id = var.project_id
 }
@@ -58,6 +60,7 @@ module "dagster" {
   project_id                = var.project_id
   region                    = var.region
   cloud_sql_connection_name = google_sql_database_instance.dagster.connection_name
+  use_cloud_sql             = true # connection name is unknown until the instance exists
 
   # split is the default; stated here for clarity
   deployment_mode = "split"

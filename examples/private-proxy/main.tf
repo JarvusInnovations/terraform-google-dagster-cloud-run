@@ -51,6 +51,7 @@ module "dagster" {
   project_id                = var.project_id
   region                    = var.region
   cloud_sql_connection_name = google_sql_database_instance.dagster.connection_name
+  use_cloud_sql             = true # connection name is unknown until the instance exists
 
   webserver_image = var.webserver_image
   daemon_image    = var.daemon_image

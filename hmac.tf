@@ -25,7 +25,7 @@ resource "google_storage_hmac_key" "dbt_gcs" {
 
 resource "google_secret_manager_secret" "dbt_gcs_hmac_key_id" {
   for_each  = google_storage_hmac_key.dbt_gcs
-  secret_id = "dbt-gcs-hmac-key-id-${each.key}"
+  secret_id = "${local.hmac_secret_prefix}-key-id-${each.key}"
   project   = var.project_id
 
   replication {
@@ -35,7 +35,7 @@ resource "google_secret_manager_secret" "dbt_gcs_hmac_key_id" {
 
 resource "google_secret_manager_secret" "dbt_gcs_hmac_secret" {
   for_each  = google_storage_hmac_key.dbt_gcs
-  secret_id = "dbt-gcs-hmac-secret-${each.key}"
+  secret_id = "${local.hmac_secret_prefix}-secret-${each.key}"
   project   = var.project_id
 
   replication {
