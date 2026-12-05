@@ -70,11 +70,14 @@ Out of scope: shipping or naming any particular object-storage Dagster backend
       split / consolidated / on-demand / external-db configurations is identical
       to `main` except for the `[0]` index on newly-counted singletons, each
       covered by a `moved` block
-- [ ] Real `tofu plan` against an origin production stack shows a no-op (moves
-      only) — [production deployments are the test bed](../specs/principles.md#production-deployments-are-the-test-bed)
-- [ ] First real apply of an `on-demand` no-SQL instance with `ondemand_daemon`
-      both ways and a wake schedule (request-based billing with the daemon off and
-      the wake job's OIDC call are unverified against the live API)
+- [ ] First real apply of an `on-demand` no-SQL instance (`cloud_sql_connection_name`
+      null, `state_bucket` created, non-default `name_prefix`, daemon sidecar, one
+      `wake_schedules` cron): resources create cleanly, the service runs
+      webserver + code server + daemon, a run executes as a Cloud Run Job to
+      success, and the daemons report healthy
+- [ ] Unverified at closeout (see Follow-ups): a real plan of an existing Cloud SQL
+      caller (moves only — [production deployments are the test bed](../specs/principles.md#production-deployments-are-the-test-bed)),
+      `ondemand_daemon = "none"` (request-based billing), and wake jobs with IAP
 
 ## Risks / unknowns
 
