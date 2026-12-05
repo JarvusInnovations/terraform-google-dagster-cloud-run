@@ -43,6 +43,10 @@ Out of scope: shipping or naming any particular object-storage Dagster backend
   to `local.uses_cloud_sql ? … : {}`. Env, volumes, volume mounts, the proxy
   container and container `depends_on` become conditional in place, so with SQL set
   the rendered configuration is identical.
+- `use_cloud_sql` (default null = infer from the connection name) for callers
+  whose connection name is unknown at plan (instance created in the same apply);
+  found when CI's offline plan of `consolidated-starter` failed with "Invalid
+  count argument".
 - `manage_database` becomes nullable (null → true when SQL is set) so a null
   connection name with the default does not conflict; explicit conflicts fail via
   preconditions (OpenTofu 1.6 cannot cross-reference variables in validation).

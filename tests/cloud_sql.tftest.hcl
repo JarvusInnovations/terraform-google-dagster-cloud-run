@@ -164,3 +164,21 @@ run "external_database_mode_unchanged" {
     error_message = "On-demand scales to zero."
   }
 }
+
+run "explicit_use_cloud_sql_matches_inferred" {
+  command = plan
+
+  variables {
+    deployment_mode = "consolidated"
+    use_cloud_sql   = true
+  }
+
+  assert {
+    condition = (
+      [for c in google_cloud_run_v2_service.consolidated[0].template[0].containers : c.name] == ["cloudsql-proxy", "code-server", "webserver", "daemon"] &&
+      length(google_secret_manager_secret.postgres_url) == 1 &&
+      length(google_project_iam_member.run_worker_cloudsql_client) == 1
+    )
+    error_message = "use_cloud_sql = true wires Cloud SQL exactly as an inferred connection name does."
+  }
+}

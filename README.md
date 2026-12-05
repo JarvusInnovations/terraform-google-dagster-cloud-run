@@ -92,6 +92,12 @@ its run, event-log and schedule state in object storage. Paired with
 beyond the objects it stores. Start from
 [`examples/ondemand-no-sql`](examples/ondemand-no-sql/).
 
+Cloud SQL is wired when `cloud_sql_connection_name` is set. `count` and
+`for_each` need that decision at plan time, so when the connection name comes
+from an instance created (or replaced) in the same apply, and is therefore
+unknown at plan, also set `use_cloud_sql = true`, as the examples do. Without
+that, the plan fails with "Invalid count argument".
+
 Without a connection name the module creates nothing Cloud SQL-related: no
 database or user, no password, no `*-db-password` / `*-postgres-url` secrets
 or their IAM, no `roles/cloudsql.client` grants, no socket volumes, no Auth
@@ -232,7 +238,9 @@ generated password, both secrets and their versions, the primary SA's secret
 access, and its `cloudsql.client` grant). With `cloud_sql_connection_name`
 set they are the same objects at index `[0]`, and [`moved.tf`](moved.tf)
 records each move, so an upgrade plans as moves only, with no destroy or
-create.
+create. If your configuration creates the Cloud SQL instance itself, add
+`use_cloud_sql = true` so the plan never depends on its connection name
+being known (see [Running without Cloud SQL](#running-without-cloud-sql)).
 
 ## Cross-project shared instances
 

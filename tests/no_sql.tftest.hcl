@@ -421,3 +421,18 @@ run "extra_env_cannot_override_state_env" {
 
   expect_failures = [var.extra_env]
 }
+
+# (use_cloud_sql = true without a connection name also fails the same
+# precondition, but provider schema errors on the Cloud SQL resources fail
+# alongside it, which expect_failures cannot express.)
+
+run "use_cloud_sql_false_with_connection_name_fails" {
+  command = plan
+
+  variables {
+    use_cloud_sql             = false
+    cloud_sql_connection_name = "example-project:us-central1:dagster"
+  }
+
+  expect_failures = [google_service_account.dagster]
+}
