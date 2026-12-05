@@ -214,7 +214,9 @@ prefix }`:
 Either way the primary SA and every run-worker SA get `roles/storage.objectUser` on
 it, and every container and the run-worker Job receive `DAGSTER_STATE_BUCKET`
 (plus `DAGSTER_STATE_PREFIX` when `prefix` is set). The logs bucket is never reused
-for state: it carries a 30-day delete rule.
+for state: it carries a 30-day delete rule. Both buckets the module can create
+(logs and state) have uniform bucket-level access and public access prevention
+enforced.
 
 ## Images
 
