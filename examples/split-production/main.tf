@@ -27,6 +27,8 @@ provider "google-beta" {
   region  = var.region
 }
 
+# Project number for IAP only. This read needs the Cloud Resource Manager API
+# (cloudresourcemanager.googleapis.com) enabled on the project.
 data "google_project" "current" {
   project_id = var.project_id
 }

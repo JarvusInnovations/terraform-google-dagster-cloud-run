@@ -317,7 +317,7 @@ variable "custom_domain" {
 }
 
 variable "project_number" {
-  description = "GCP project number (required for IAP service account)"
+  description = "GCP project number. Used only for IAP (the IAP service agent's invoker binding and the IAP access grants); leave null without IAP. Reading it with a google_project data source needs the Cloud Resource Manager API (cloudresourcemanager.googleapis.com) enabled."
   type        = string
   default     = null
 }

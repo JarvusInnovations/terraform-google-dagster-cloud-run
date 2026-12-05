@@ -191,8 +191,12 @@ Job names become `<name_prefix>-run-worker-<key>`; update the
 
 ## Ingress postures
 
-1. **IAP** — set `iap_allowed_domain` (+ optional `custom_domain`,
-   `project_number`): public ingress gated by Google-managed IAP.
+1. **IAP** — set `iap_allowed_domain` and `project_number` (+ optional
+   `custom_domain`): public ingress gated by Google-managed IAP.
+   `project_number` is used only for IAP; leave it null otherwise. If you read
+   it with a `google_project` data source (as `examples/split-production`
+   does), enable the Cloud Resource Manager API
+   (`cloudresourcemanager.googleapis.com`) first, or the read fails.
 2. **Public** — `iap_allowed_domain = null`, `public_ingress = true`: an
    `allUsers` invoker binding. Unauthenticated; never make this the default
    posture for anything real.
@@ -241,6 +245,12 @@ records each move, so an upgrade plans as moves only, with no destroy or
 create. If your configuration creates the Cloud SQL instance itself, add
 `use_cloud_sql = true` so the plan never depends on its connection name
 being known (see [Running without Cloud SQL](#running-without-cloud-sql)).
+
+One change does show in an upgrade plan: the module-created logs bucket
+(when `logs_bucket_name` is unset) now sets `public_access_prevention =
+"enforced"`. Unless that was already enforced on the bucket or through an
+organization policy, the plan shows an **in-place update** of
+`google_storage_bucket.logs[0]`, not a replacement; objects are untouched.
 
 ## Cross-project shared instances
 
