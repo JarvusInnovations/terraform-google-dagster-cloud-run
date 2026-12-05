@@ -5,7 +5,7 @@ resource "google_cloud_run_v2_worker_pool" "daemon" {
   # Only created in split mode; consolidated mode runs the daemon as a sidecar
   count = local.is_split ? 1 : 0
 
-  name     = "dagster-daemon"
+  name     = "${var.name_prefix}-daemon"
   location = var.region
   project  = var.project_id
 
@@ -28,11 +28,14 @@ resource "google_cloud_run_v2_worker_pool" "daemon" {
   template {
     service_account = google_service_account.dagster.email
 
-    # Cloud SQL volume mount for Unix socket connection
-    volumes {
-      name = "cloudsql"
-      cloud_sql_instance {
-        instances = [var.cloud_sql_connection_name]
+    # Cloud SQL volume mount for Unix socket connection (only with Cloud SQL)
+    dynamic "volumes" {
+      for_each = local.cloud_sql_instances
+      content {
+        name = "cloudsql"
+        cloud_sql_instance {
+          instances = [volumes.value]
+        }
       }
     }
 
@@ -43,10 +46,13 @@ resource "google_cloud_run_v2_worker_pool" "daemon" {
       # Run Dagster daemon
       command = ["dagster-daemon", "run"]
 
-      # Mount Cloud SQL socket
-      volume_mounts {
-        name       = "cloudsql"
-        mount_path = "/cloudsql"
+      # Mount Cloud SQL socket (only with Cloud SQL)
+      dynamic "volume_mounts" {
+        for_each = local.cloud_sql_instances
+        content {
+          name       = "cloudsql"
+          mount_path = "/cloudsql"
+        }
       }
 
       # Environment variables
@@ -67,13 +73,16 @@ resource "google_cloud_run_v2_worker_pool" "daemon" {
         }
       }
 
-      # Database connection URL from Secret Manager (includes password)
-      env {
-        name = "DAGSTER_POSTGRES_URL"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.postgres_url.secret_id
-            version = "latest"
+      # Database connection URL from Secret Manager (includes password); Cloud SQL only
+      dynamic "env" {
+        for_each = local.postgres_secret_env
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
           }
         }
       }

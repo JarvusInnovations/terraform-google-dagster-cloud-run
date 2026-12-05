@@ -4,7 +4,7 @@
 resource "google_cloud_run_v2_job" "run_worker" {
   for_each = var.code_locations
 
-  name     = "dagster-run-worker-${each.key}"
+  name     = "${var.name_prefix}-run-worker-${each.key}"
   location = var.region
   project  = var.project_id
 
@@ -24,11 +24,14 @@ resource "google_cloud_run_v2_job" "run_worker" {
       # Job timeout
       timeout = "${var.run_timeout_seconds}s"
 
-      # Cloud SQL volume mount
-      volumes {
-        name = "cloudsql"
-        cloud_sql_instance {
-          instances = [var.cloud_sql_connection_name]
+      # Cloud SQL volume mount (only with Cloud SQL)
+      dynamic "volumes" {
+        for_each = local.cloud_sql_instances
+        content {
+          name = "cloudsql"
+          cloud_sql_instance {
+            instances = [volumes.value]
+          }
         }
       }
 
@@ -39,10 +42,13 @@ resource "google_cloud_run_v2_job" "run_worker" {
         # Command is set dynamically by CloudRunRunLauncher via overrides
         # Default command won't be used - launcher provides dagster api execute_run args
 
-        # Mount Cloud SQL socket
-        volume_mounts {
-          name       = "cloudsql"
-          mount_path = "/cloudsql"
+        # Mount Cloud SQL socket (only with Cloud SQL)
+        dynamic "volume_mounts" {
+          for_each = local.cloud_sql_instances
+          content {
+            name       = "cloudsql"
+            mount_path = "/cloudsql"
+          }
         }
 
         # Environment variables
@@ -54,13 +60,16 @@ resource "google_cloud_run_v2_job" "run_worker" {
           }
         }
 
-        # Database connection URL from Secret Manager (includes password)
-        env {
-          name = "DAGSTER_POSTGRES_URL"
-          value_source {
-            secret_key_ref {
-              secret  = google_secret_manager_secret.postgres_url.secret_id
-              version = "latest"
+        # Database connection URL from Secret Manager (includes password); Cloud SQL only
+        dynamic "env" {
+          for_each = local.postgres_secret_env
+          content {
+            name = env.key
+            value_source {
+              secret_key_ref {
+                secret  = env.value
+                version = "latest"
+              }
             }
           }
         }

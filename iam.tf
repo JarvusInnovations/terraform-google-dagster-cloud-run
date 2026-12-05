@@ -1,16 +1,38 @@
 # Primary Dagster service account (webserver, daemon, code server)
 resource "google_service_account" "dagster" {
-  account_id   = "dagster"
+  account_id   = var.name_prefix
   display_name = "Dagster Service Account"
   description  = "Service account for Dagster webserver, daemon, and code servers"
   project      = var.project_id
+
+  # Cross-input checks. OpenTofu < 1.8 cannot reference other variables in a
+  # variable validation, so they live here: this resource exists in every
+  # configuration, and a failed precondition stops the plan.
+  lifecycle {
+    precondition {
+      condition     = local.uses_cloud_sql || var.manage_database != true
+      error_message = "manage_database = true requires cloud_sql_connection_name. Leave manage_database unset (or false) when running without Cloud SQL."
+    }
+    precondition {
+      condition     = local.uses_cloud_sql || var.db_password == null
+      error_message = "db_password is set but cloud_sql_connection_name is null. db_password only applies to a Cloud SQL database."
+    }
+    precondition {
+      condition     = local.is_ondemand || var.ondemand_daemon == "sidecar"
+      error_message = "ondemand_daemon = \"${var.ondemand_daemon}\" only applies to deployment_mode = \"on-demand\"; deployment_mode is \"${var.deployment_mode}\"."
+    }
+    precondition {
+      condition     = length(var.wake_schedules) == 0 || (local.is_ondemand && var.ondemand_daemon == "sidecar")
+      error_message = "wake_schedules requires deployment_mode = \"on-demand\" with ondemand_daemon = \"sidecar\": other modes are always up, and without the daemon there is nothing to wake for."
+    }
+  }
 }
 
 # Per-code-location run worker service accounts
 resource "google_service_account" "run_worker" {
   for_each = var.code_locations
 
-  account_id   = "dagster-rw-${each.key}"
+  account_id   = "${var.name_prefix}-rw-${each.key}"
   display_name = "Dagster Run Worker - ${each.key}"
   description  = "Service account for Dagster run workers in ${each.key} code location"
   project      = var.project_id
@@ -32,9 +54,12 @@ resource "google_service_account_iam_member" "dagster_can_impersonate_run_worker
   member             = "serviceAccount:${google_service_account.dagster.email}"
 }
 
-# Secret Manager access for primary SA (postgres URL with connection string)
+# Secret Manager access for primary SA (postgres URL with connection string;
+# Cloud SQL only)
 resource "google_secret_manager_secret_iam_member" "dagster_postgres_url" {
-  secret_id = google_secret_manager_secret.postgres_url.secret_id
+  count = local.uses_cloud_sql ? 1 : 0
+
+  secret_id = google_secret_manager_secret.postgres_url[0].secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.dagster.email}"
   project   = var.project_id
@@ -42,9 +67,9 @@ resource "google_secret_manager_secret_iam_member" "dagster_postgres_url" {
 
 # Secret Manager access for run workers (postgres URL with connection string)
 resource "google_secret_manager_secret_iam_member" "run_worker_postgres_url" {
-  for_each = google_service_account.run_worker
+  for_each = local.uses_cloud_sql ? google_service_account.run_worker : {}
 
-  secret_id = google_secret_manager_secret.postgres_url.secret_id
+  secret_id = google_secret_manager_secret.postgres_url[0].secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${each.value.email}"
   project   = var.project_id
@@ -112,17 +137,36 @@ resource "google_storage_bucket_iam_member" "run_worker_bucket" {
 
 # Cloud SQL client role for service accounts (required for socket connections)
 resource "google_project_iam_member" "dagster_cloudsql_client" {
+  count = local.uses_cloud_sql ? 1 : 0
+
   project = var.project_id
   role    = "roles/cloudsql.client"
   member  = "serviceAccount:${google_service_account.dagster.email}"
 }
 
 resource "google_project_iam_member" "run_worker_cloudsql_client" {
-  for_each = google_service_account.run_worker
+  for_each = local.uses_cloud_sql ? google_service_account.run_worker : {}
 
   project = var.project_id
   role    = "roles/cloudsql.client"
   member  = "serviceAccount:${each.value.email}"
+}
+
+# State bucket object access (var.state_bucket): read/create/delete objects.
+resource "google_storage_bucket_iam_member" "dagster_state" {
+  count = var.state_bucket != null ? 1 : 0
+
+  bucket = local.state_bucket_name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.dagster.email}"
+}
+
+resource "google_storage_bucket_iam_member" "run_worker_state" {
+  for_each = var.state_bucket != null ? google_service_account.run_worker : {}
+
+  bucket = local.state_bucket_name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${each.value.email}"
 }
 
 # Consumer-declared Secret Manager grants (var.secret_grants).

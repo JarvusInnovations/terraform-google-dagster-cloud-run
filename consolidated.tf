@@ -29,7 +29,13 @@
 #   - Run workers are unaffected: they are still launched per-run as Cloud Run Jobs
 #     by the CloudRunRunLauncher (see run_worker.tf). In on-demand mode this means a
 #     run keeps executing in its own Job even after the UI instance scales to zero;
-#     it writes status/logs to Postgres independently.
+#     it writes status/logs to run storage independently.
+#   - Cloud SQL is optional (var.cloud_sql_connection_name). Without it there is
+#     no proxy sidecar, no socket volume, and no DAGSTER_POSTGRES_URL.
+#   - var.ondemand_daemon = "none" (on-demand only) drops the daemon container
+#     and switches every container to request-based billing: with no background
+#     work left, always-allocated CPU would only cost money, and its
+#     instance-total >= 1 vCPU floor would reject the default sizing.
 
 resource "google_cloud_run_v2_service" "consolidated" {
   count = local.uses_single_instance ? 1 : 0
@@ -37,7 +43,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
   # Use beta provider for IAP support (parity with the split webserver)
   provider = google-beta
 
-  name     = "dagster"
+  name     = var.name_prefix
   location = var.region
   project  = var.project_id
 
@@ -62,59 +68,66 @@ resource "google_cloud_run_v2_service" "consolidated" {
       max_instance_count = 1
     }
 
-    # Shared in-memory volume carrying the Cloud SQL Unix socket. Cloud Run's
+    # Only with Cloud SQL: shared in-memory volume carrying the Unix socket. Cloud Run's
     # managed cloud_sql_instance volume does NOT function in multi-container
     # services (the API silently keeps the mount on one container and the
     # socket never materializes — see specs/module-interface.md), so an
     # explicit Cloud SQL Auth Proxy sidecar below writes the socket here.
     # NOTE: the volume NAME "cloudsql" is reserved by the API for managed Cloud
     # SQL volumes; only the mount path /cloudsql is ours to choose.
-    volumes {
-      name = "pg-socket"
-      empty_dir {
-        medium     = "MEMORY"
-        size_limit = "32Mi"
+    dynamic "volumes" {
+      for_each = local.cloud_sql_instances
+      content {
+        name = "pg-socket"
+        empty_dir {
+          medium     = "MEMORY"
+          size_limit = "32Mi"
+        }
       }
     }
 
     # --- Cloud SQL Auth Proxy (sidecar; started first, provides the socket) ---
-    containers {
-      name  = "cloudsql-proxy"
-      image = var.cloud_sql_proxy_image
+    # Only with Cloud SQL.
+    dynamic "containers" {
+      for_each = local.cloud_sql_instances
+      content {
+        name  = "cloudsql-proxy"
+        image = var.cloud_sql_proxy_image
 
-      args = [
-        "--unix-socket", "/cloudsql",
-        "--health-check",
-        "--http-address", "0.0.0.0",
-        "--http-port", "9801",
-        "--structured-logs",
-        var.cloud_sql_connection_name,
-      ]
+        args = [
+          "--unix-socket", "/cloudsql",
+          "--health-check",
+          "--http-address", "0.0.0.0",
+          "--http-port", "9801",
+          "--structured-logs",
+          containers.value,
+        ]
 
-      volume_mounts {
-        name       = "pg-socket"
-        mount_path = "/cloudsql"
-      }
-
-      resources {
-        limits = {
-          cpu    = var.consolidated_proxy_resources.cpu
-          memory = var.consolidated_proxy_resources.memory
+        volume_mounts {
+          name       = "pg-socket"
+          mount_path = "/cloudsql"
         }
-        cpu_idle          = false
-        startup_cpu_boost = true
-      }
 
-      # /startup returns 200 once the proxy is ready to serve connections.
-      startup_probe {
-        http_get {
-          path = "/startup"
-          port = 9801
+        resources {
+          limits = {
+            cpu    = var.consolidated_proxy_resources.cpu
+            memory = var.consolidated_proxy_resources.memory
+          }
+          cpu_idle          = local.consolidated_cpu_idle
+          startup_cpu_boost = true
         }
-        initial_delay_seconds = 0
-        timeout_seconds       = 5
-        period_seconds        = 5
-        failure_threshold     = 24
+
+        # /startup returns 200 once the proxy is ready to serve connections.
+        startup_probe {
+          http_get {
+            path = "/startup"
+            port = 9801
+          }
+          initial_delay_seconds = 0
+          timeout_seconds       = 5
+          period_seconds        = 5
+          failure_threshold     = 24
+        }
       }
     }
 
@@ -122,7 +135,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
     containers {
       name       = "code-server"
       image      = local.consolidated_location.image
-      depends_on = ["cloudsql-proxy"]
+      depends_on = local.uses_cloud_sql ? ["cloudsql-proxy"] : null
 
       command = [
         "dagster", "api", "grpc",
@@ -131,9 +144,12 @@ resource "google_cloud_run_v2_service" "consolidated" {
         "--module-name", local.consolidated_location.module_name,
       ]
 
-      volume_mounts {
-        name       = "pg-socket"
-        mount_path = "/cloudsql"
+      dynamic "volume_mounts" {
+        for_each = local.cloud_sql_instances
+        content {
+          name       = "pg-socket"
+          mount_path = "/cloudsql"
+        }
       }
 
       dynamic "env" {
@@ -144,12 +160,15 @@ resource "google_cloud_run_v2_service" "consolidated" {
         }
       }
 
-      env {
-        name = "DAGSTER_POSTGRES_URL"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.postgres_url.secret_id
-            version = "latest"
+      dynamic "env" {
+        for_each = local.postgres_secret_env
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
           }
         }
       }
@@ -165,7 +184,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
           cpu    = var.consolidated_resources.code_server.cpu
           memory = var.consolidated_resources.code_server.memory
         }
-        cpu_idle = false # instance-based billing (always-allocated CPU)
+        cpu_idle = local.consolidated_cpu_idle # instance-based billing unless the daemon is off
         # Boost bills only during startup; without it a fractional-CPU code server
         # importing heavy definitions can blow the 120s startup-probe budget and
         # wedge the whole instance (webserver/daemon depends_on this container).
@@ -191,7 +210,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
     containers {
       name       = "webserver"
       image      = var.webserver_image
-      depends_on = ["cloudsql-proxy", "code-server"]
+      depends_on = local.uses_cloud_sql ? ["cloudsql-proxy", "code-server"] : ["code-server"]
 
       # --path-prefix mirrors webserver.tf (reverse-proxy subpath support)
       command = concat(
@@ -199,9 +218,12 @@ resource "google_cloud_run_v2_service" "consolidated" {
         var.path_prefix != "" ? ["--path-prefix", var.path_prefix] : []
       )
 
-      volume_mounts {
-        name       = "pg-socket"
-        mount_path = "/cloudsql"
+      dynamic "volume_mounts" {
+        for_each = local.cloud_sql_instances
+        content {
+          name       = "pg-socket"
+          mount_path = "/cloudsql"
+        }
       }
 
       dynamic "env" {
@@ -219,12 +241,15 @@ resource "google_cloud_run_v2_service" "consolidated" {
         value = "localhost"
       }
 
-      env {
-        name = "DAGSTER_POSTGRES_URL"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.postgres_url.secret_id
-            version = "latest"
+      dynamic "env" {
+        for_each = local.postgres_secret_env
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
           }
         }
       }
@@ -239,7 +264,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
           cpu    = var.consolidated_resources.webserver.cpu
           memory = var.consolidated_resources.webserver.memory
         }
-        cpu_idle          = false
+        cpu_idle          = local.consolidated_cpu_idle
         startup_cpu_boost = true
       }
 
@@ -266,52 +291,62 @@ resource "google_cloud_run_v2_service" "consolidated" {
     }
 
     # --- Daemon (sidecar; scheduler, sensors, run queue, run monitoring) ---
-    containers {
-      name       = "daemon"
-      image      = var.daemon_image
-      depends_on = ["cloudsql-proxy", "code-server"]
+    # Omitted when deployment_mode = "on-demand" and ondemand_daemon = "none".
+    dynamic "containers" {
+      for_each = local.runs_daemon_sidecar ? [var.daemon_image] : []
+      content {
+        name       = "daemon"
+        image      = containers.value
+        depends_on = local.uses_cloud_sql ? ["cloudsql-proxy", "code-server"] : ["code-server"]
 
-      command = ["dagster-daemon", "run"]
+        command = ["dagster-daemon", "run"]
 
-      volume_mounts {
-        name       = "pg-socket"
-        mount_path = "/cloudsql"
-      }
-
-      dynamic "env" {
-        for_each = local.common_env
-        content {
-          name  = env.key
-          value = env.value
-        }
-      }
-
-      env {
-        name  = "CODE_SERVER_HOST_${upper(local.consolidated_location_key)}"
-        value = "localhost"
-      }
-
-      env {
-        name = "DAGSTER_POSTGRES_URL"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.postgres_url.secret_id
-            version = "latest"
+        dynamic "volume_mounts" {
+          for_each = local.cloud_sql_instances
+          content {
+            name       = "pg-socket"
+            mount_path = "/cloudsql"
           }
         }
-      }
 
-      resources {
-        limits = {
-          cpu    = var.consolidated_resources.daemon.cpu
-          memory = var.consolidated_resources.daemon.memory
+        dynamic "env" {
+          for_each = local.common_env
+          content {
+            name  = env.key
+            value = env.value
+          }
         }
-        cpu_idle          = false # always-allocated so the daemon ticks without UI traffic
-        startup_cpu_boost = true  # boost bills only during startup
-      }
 
-      # No liveness probe - dagster-daemon exposes no HTTP/TCP endpoint.
-      # Cloud Run's automatic restart handles daemon crashes.
+        env {
+          name  = "CODE_SERVER_HOST_${upper(local.consolidated_location_key)}"
+          value = "localhost"
+        }
+
+        dynamic "env" {
+          for_each = local.postgres_secret_env
+          content {
+            name = env.key
+            value_source {
+              secret_key_ref {
+                secret  = env.value
+                version = "latest"
+              }
+            }
+          }
+        }
+
+        resources {
+          limits = {
+            cpu    = var.consolidated_resources.daemon.cpu
+            memory = var.consolidated_resources.daemon.memory
+          }
+          cpu_idle          = false # always-allocated so the daemon ticks without UI traffic
+          startup_cpu_boost = true  # boost bills only during startup
+        }
+
+        # No liveness probe - dagster-daemon exposes no HTTP/TCP endpoint.
+        # Cloud Run's automatic restart handles daemon crashes.
+      }
     }
   }
 

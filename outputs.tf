@@ -1,6 +1,6 @@
 # Webserver outputs
 output "deployment_mode" {
-  description = "Active Dagster deployment topology (split or consolidated)"
+  description = "Active Dagster deployment topology (split, consolidated, or on-demand)"
   value       = var.deployment_mode
 }
 
@@ -51,12 +51,25 @@ output "run_worker_job_names" {
 output "database_name" {
   description = "Name of the Dagster database"
   # Falls back to var.db_name in external mode (manage_database = false),
-  # where the database is provisioned by the shared-instance root.
-  value = coalesce(one(google_sql_database.dagster[*].name), var.db_name)
+  # where the database is provisioned by the shared-instance root. Null
+  # without Cloud SQL.
+  value = local.uses_cloud_sql ? coalesce(one(google_sql_database.dagster[*].name), var.db_name) : null
 }
 
 # Logs bucket output
 output "logs_bucket_name" {
   description = "Name of the GCS bucket for Dagster compute logs"
   value       = local.logs_bucket_name
+}
+
+# State bucket output
+output "state_bucket_name" {
+  description = "Name of the state bucket (var.state_bucket), or null when unset"
+  value       = local.state_bucket_name
+}
+
+# Wake invoker output
+output "wake_service_account_email" {
+  description = "Email of the service account Cloud Scheduler wakes the on-demand service with, or null without wake_schedules"
+  value       = one(google_service_account.wake[*].email)
 }
