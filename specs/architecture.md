@@ -22,7 +22,7 @@ generalized (see [principles: generic over project-named](principles.md#generic-
 | Dagster daemon | Worker Pool | singleton; always-allocated CPU by design |
 | Code server(s) | Service per code location | internal gRPC, port 3030 |
 | Run workers | Job per code location | launched per-run by `dagster-contrib-gcp`'s `CloudRunRunLauncher` |
-| Run/event storage | Cloud SQL Postgres | Unix-socket mount `/cloudsql/...` |
+| Run/event storage | Cloud SQL Postgres (optional) or a consumer-chosen backend, e.g. one keeping state in a GCS bucket | Unix-socket mount `/cloudsql/...` when Cloud SQL is used; see `module-interface.md` "Run storage" |
 | Secrets | Secret Manager | instance config + per-location grants |
 
 In `consolidated` mode the webserver, daemon, and single code server collapse into
