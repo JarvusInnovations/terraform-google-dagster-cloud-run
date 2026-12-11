@@ -93,10 +93,21 @@ should run `on-demand` and be allowed to scale to zero between wakes.
 #### Bucket event sensors (`bucket_sensors`)
 
 Sensors in `on-demand` are evaluated only while the instance is up, so a sensor
-that polls a bucket sees nothing until the next wake. `bucket_sensors` makes a
-Cloud Storage bucket announce its own changes: an optional map, keyed by a short
-sensor key, of `{ bucket, object_name_prefix (optional), event_types (default
-["OBJECT_FINALIZE"]) }`. For each entry the module creates:
+that polls a bucket sees nothing until the next wake. A bucket sensor makes a
+Cloud Storage bucket announce its own changes.
+
+**A bucket sensor is declared once, in the consumer's Python, and nowhere else.**
+The kit's `bucket_sensor(bucket=..., prefix=..., job=...)` decorator defines it
+(see `deployment-kit.md`). At deploy time the kit's export command loads the code
+location's definitions and writes every bucket sensor it finds to a
+`bucket_sensors.auto.tfvars.json` file, which the same `tofu apply` that moves the
+images then reads. Nobody writes or edits that file: adding a sensor to the code
+and deploying creates its cloud resources, and removing it destroys them.
+
+The module's input is the `bucket_sensors` variable that file fills: a map, keyed
+by the Dagster sensor's name, of `{ bucket, object_name_prefix (optional),
+event_types (default ["OBJECT_FINALIZE"]), code_location }`. For each entry the
+module creates:
 
 - a Pub/Sub topic, and a Cloud Storage notification from the bucket to it (with the
   publisher grant the bucket's Cloud Storage service agent needs);
@@ -120,11 +131,14 @@ the wake is not. With `ondemand_daemon = "none"` a non-empty `bucket_sensors` fa
 at plan time, because nothing would evaluate the sensor.
 
 The bucket is the consumer's and may be in another project; the module manages the
-notification on it, never the bucket. The module does not read Dagster definitions:
-the map key is the contract between the Terraform entry and the sensor, the same
-way the code-location key is for the workspace
-([workspace coupling rule](#workspace-coupling-rule)). The kit ships the sensor
-helper (see `deployment-kit.md`).
+notification on it, never the bucket. The module itself still reads no Dagster
+definitions: the kit's export does, and the generated file is the whole interface
+between them, so every resource stays in Terraform state and a deploy remains one
+`tofu apply`
+([Terraform is the image mover](principles.md#terraform-is-the-image-mover--never-ignore-image-changes)).
+A deploy that skips the export leaves the previous file in place, so sensors never
+vanish by omission; the export fails, and the deploy with it, when the definitions
+do not load.
 
 Delivery is at least once. A run request's `run_key` is derived from the object's
 name and generation, so a redelivered event launches no second run. A failed

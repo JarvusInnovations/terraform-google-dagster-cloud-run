@@ -5,7 +5,6 @@ specs:
   - specs/module-interface.md
   - specs/deployment-kit.md
 awaits:
-  - "Maintainer review of the bucket_sensors interface in this planning PR before the build starts"
   - "Maintainer names the sandbox or origin on-demand deployment for the real apply"
 issues: []
 ---
@@ -21,18 +20,23 @@ others (BigQuery through Eventarc, a generic topic) are out of scope here.
 
 In scope:
 
-- `bucket_sensors` variable and its resources: topic, bucket notification, pull
-  subscription, grants, code-server environment, and the push wake in `on-demand`.
-- `kit/bucket_sensor.py` helper with unit tests.
-- The `ondemand-no-sql` example gains one bucket sensor end to end.
+- The kit's `bucket_sensor` decorator: the one place a sensor is declared.
+- The kit's export command, which turns the definitions into a generated
+  `bucket_sensors.auto.tfvars.json`. No hand-written map (maintainer decision,
+  2026-12-11).
+- The `bucket_sensors` variable that file fills, and its resources: topic, bucket
+  notification, pull subscription, grants, code-server environment, and the push
+  wake in `on-demand`.
+- The `ondemand-no-sql` example gains one bucket sensor end to end, with the
+  export step in its deploy walk-through.
 - README: the feature, its trade-offs and its cost.
 
 Out of scope:
 
-- Deriving the map from Dagster definitions at deploy time (a reconciler). The
-  module does not read definitions today (`wake_schedules` is written by hand too).
-  If this proves out, a later plan can generate the map from tagged sensors.
-- Schedules mirrored to Cloud Scheduler from definitions.
+- Other declared event sources (BigQuery through Eventarc, a generic topic).
+- Schedules mirrored to Cloud Scheduler from definitions. The export is built so
+  the same command can later emit `wake_schedules` too.
+- A reconciler that creates cloud resources outside Terraform.
 - Any change to Dagster's daemon.
 
 ## Implements
@@ -60,7 +64,9 @@ Out of scope:
    three topologies, and grant the code location's service account subscriber on
    its subscriptions. In `split` with several code locations the entry names its
    `code_location`; in single-instance modes it defaults to the only one.
-5. `kit/bucket_sensor.py` and `kit/tests/` (pytest, Pub/Sub client faked).
+5. `kit/bucket_sensor.py`: the decorator, the export command and `kit/tests/`
+   (pytest, Pub/Sub client faked). The export is tested for a stable, sorted file,
+   for failing on definitions that do not load, and for duplicate names.
 6. Example, offline `tofu test` cases (on-demand creates the wake, consolidated
    does not, daemon `none` fails, two entries are independent), README with the
    cost of Pub/Sub at this volume and of each wake in instance time.
@@ -75,6 +81,8 @@ Out of scope:
 - [ ] Offline plan: `on-demand` with one entry adds topic, notification, two subscriptions and grants; `consolidated` adds the same without the push subscription
 - [ ] Existing examples plan with no resource address changed
 - [ ] `kit` unit tests pass without Google credentials
+- [ ] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
+- [ ] Adding a second sensor in Python and re-running export then plan adds only that sensor's resources; removing it plans only their destruction
 - [ ] Real apply: file lands, cold instance wakes, one run launches, instance scales back to zero
 - [ ] Real apply: the same event delivered twice launches one run
 - [ ] README states the feature's cost and its trade-offs
@@ -93,3 +101,10 @@ Out of scope:
   the publisher grant goes to that project's Cloud Storage service agent.
 - **Instance held awake by a busy bucket.** Every event resets the idle window.
   State the cost of a bucket that changes all day and recommend a prefix filter.
+- **Loading definitions in the deploy pipeline.** The export imports the consumer's
+  code. Definitions that need secrets or network at import time will fail there;
+  document that the export runs from the built image with the same environment
+  shape as the code server, and say what to stub.
+- **A stale generated file.** Skipping the export applies the last file. That is
+  the safe failure, but the README must say the file is generated and committed or
+  cached by the pipeline, never edited.
