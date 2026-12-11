@@ -47,33 +47,47 @@ One importable Python file, `kit/bucket_sensor.py`, that the consumer copies int
 (or vendors beside) their code location, with two parts.
 
 **The decorator.** `bucket_sensor(bucket=..., prefix=None, event_types=None,
-job=...)` builds a normal Dagster sensor and records its bucket, prefix and event
-types on the definition as metadata. This is the only place a bucket sensor is
+bucket_project=None, job=...)` builds a normal Dagster sensor and records its
+bucket, prefix, event types and (when the bucket is in another project) bucket
+project on the definition as metadata. This is the only place a bucket sensor is
 declared ([`bucket_sensors`](module-interface.md#bucket-event-sensors-bucket_sensors)).
-At evaluation it:
+It rejects at definition time a sensor name the module would reject (1–63
+characters: a lowercase letter, then lowercase letters, digits or underscores)
+and unknown event types. The sensor's default status is `RUNNING`, so deploying
+it is enough to turn it on; the consumer may pass another. At evaluation it:
 
 - reads the subscription path from
   `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_SENSOR_NAME>` and fails loudly,
   naming the variable, when it is unset. With the variable
   `DAGSTER_BUCKET_SENSOR_POLL=1` set instead (local development, no Pub/Sub) it
-  lists the bucket and keeps a cursor;
+  lists the bucket under the prefix and keeps a cursor of the newest update time
+  seen; polling only sees new and rewritten objects, never deletions;
 - pulls a bounded batch, calls the decorated function once per object event with
   the bucket, object name, generation and event type, and passes through the run
   requests it yields, filling `run_key` from object name and generation when the
   function leaves it unset;
-- acknowledges only after the function has handled the whole batch without error.
+- acknowledges only after the function has handled the whole batch without error;
+  on error it hands the batch back at once (ack deadline 0) and fails the tick.
+  Messages that are not object events, or of a type the sensor does not handle,
+  are acknowledged and dropped. Events other than `OBJECT_FINALIZE` add their
+  type to the default `run_key`, so a deletion does not collide with the
+  creation of the same generation.
 
 **The export.** `python -m bucket_sensor export --module <definitions module>
 --code-location <key> --out bucket_sensors.auto.tfvars.json` loads the definitions,
-collects every bucket sensor, and writes the module's `bucket_sensors` map as JSON,
-sorted so an unchanged set of sensors writes an identical file. It exits non-zero
-when the definitions fail to load or two sensors share a name. It runs in the
+collects every bucket sensor (recognised by its metadata, so the file may be
+copied under any module path), and writes the module's `bucket_sensors` map as
+JSON, sorted and with unset fields omitted, so an unchanged set of sensors writes
+an identical file. The definitions module must hold exactly one module-level
+`Definitions` object. It exits non-zero, leaving any previous file untouched,
+when the definitions fail to import or load or two sensors share a name. It runs in the
 deploy pipeline from the code-server image just built, before `tofu apply`; the
 kit README and each example's deploy walk-through show the two commands together.
 
 Both depend on `dagster` and `google-cloud-pubsub` only (`google-cloud-storage` for
-the polling fallback), and are covered by unit tests that run without Google
-credentials.
+the polling fallback), and are covered by unit tests (`kit/tests/`, run with
+`uv run pytest` from `kit/`) that fake both clients and run without Google
+credentials or network.
 
 ## Validation posture
 
