@@ -20,6 +20,18 @@ runs".
   module's run-worker Job names, GCS compute logs.
 - [`workspace.yaml.tmpl`](workspace.yaml.tmpl) — one gRPC entry per code
   location.
+- [`bucket_sensor.py`](bucket_sensor.py) — the `bucket_sensor` decorator (a
+  Dagster sensor fed by a Cloud Storage bucket's notifications) and
+  `python -m bucket_sensor export`, which writes the module's
+  `bucket_sensors` map as `bucket_sensors.auto.tfvars.json`. Copy it to your
+  build context root beside your package; it needs `dagster` and
+  `google-cloud-pubsub` (`google-cloud-storage` for the local polling
+  fallback). Run the export from the code-server image you just built, then
+  `tofu apply`; see the root README's
+  ["Bucket sensors"](../README.md#bucket-sensors) and
+  [`examples/ondemand-no-sql`](../examples/ondemand-no-sql/README.md).
+  Its tests run with `uv run pytest` from this directory, with the Google
+  clients faked: no credentials, no network.
 
 ## How this relates to the module: the workspace coupling rule
 
