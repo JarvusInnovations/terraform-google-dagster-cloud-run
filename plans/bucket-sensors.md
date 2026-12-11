@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [optional-cloud-sql]
 specs:
   - specs/module-interface.md
@@ -108,3 +108,49 @@ Out of scope:
 - **A stale generated file.** Skipping the export applies the last file. That is
   the safe failure, but the README must say the file is generated and committed or
   cached by the pipeline, never edited.
+
+## Notes
+
+### Step 1: the wake request (measured 2026-12-11)
+
+Measured against `dagster-webserver` 1.13.33 (current stable; the kit pins no
+Dagster version) run locally with `--empty-workspace`, once at the root and
+once with `--path-prefix /dagster`. Every request was a `POST`. Results were
+identical with and without the prefix (routes below are relative to it).
+
+With a Pub/Sub-style wrapped body (`{"message": {...}, "subscription": ...}`,
+`Content-Type: application/json`), which is what a default push subscription
+sends:
+
+| Route | Status |
+| --- | --- |
+| `/server_info` | 405 (GET-only route) |
+| `/dagit_info` | 405 |
+| `/` and any UI path (`/{path}`) | 405 |
+| `/logs/...`, `/notebook`, `/download_debug/...` | 405 |
+| `/graphql` | 400 "No GraphQL query found in the request" |
+| `/graphql?query=%7B__typename%7D` | 400 (a JSON content type makes the endpoint read the body only) |
+| `/report_asset_observation/<key>` | 200, **but it records a runless observation for `<key>`**: a GraphQL read afterwards listed a new asset. A write per wake, ruled out. |
+
+So no route acknowledges a wrapped push without a side effect.
+
+Pub/Sub's payload unwrapping (`no_wrapper`, metadata off) sends the message
+data as the body and, per Google's documentation, sets **no** `Content-Type`.
+Dagster's GraphQL endpoint then reads the query from the URL. Measured:
+
+| `POST /graphql?query=%7B__typename%7D` | Status |
+| --- | --- |
+| no `Content-Type`, empty body | 200 `{"data":{"__typename":"Query"}}` |
+| no `Content-Type`, a JSON object storage notification body | 200 |
+| `Content-Type: text/plain` or `application/octet-stream`, either body | 200 |
+| `Content-Type: application/json`, either body | 400 |
+
+**Chosen:** the wake is an unwrapped push subscription (no metadata headers)
+whose endpoint is `<webserver>/<path_prefix>/graphql?query=%7B__typename%7D`:
+a read-only query that touches no storage. The fallbacks (short retention with
+a dead-letter topic, another carrier) were not needed. Not verified offline:
+that a real Pub/Sub unwrapped push omits `Content-Type` as documented, and that
+it passes Cloud Run IAM and direct IAP with the wake invoker's OIDC token. The
+real apply (step 7) confirms both. The wake subscription still keeps the
+shortest retention (10 minutes) so a wake that never acks cannot hold the
+instance up for long.
