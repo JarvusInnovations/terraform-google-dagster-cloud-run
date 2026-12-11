@@ -76,16 +76,16 @@ Out of scope:
 
 ## Validation
 
-- [ ] The wake request is acknowledged (2xx) by a real webserver, or the chosen fallback is measured and recorded
-- [ ] `tofu fmt -check -recursive`, `tofu validate` at root and in all examples, and `tofu test` pass
-- [ ] Offline plan: `on-demand` with one entry adds topic, notification, two subscriptions and grants; `consolidated` adds the same without the push subscription
-- [ ] Existing examples plan with no resource address changed
-- [ ] `kit` unit tests pass without Google credentials
-- [ ] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
+- [x] The wake request is acknowledged (2xx) by a real webserver, or the chosen fallback is measured and recorded
+- [x] `tofu fmt -check -recursive`, `tofu validate` at root and in all examples, and `tofu test` pass
+- [x] Offline plan: `on-demand` with one entry adds topic, notification, two subscriptions and grants; `consolidated` adds the same without the push subscription
+- [x] Existing examples plan with no resource address changed
+- [x] `kit` unit tests pass without Google credentials
+- [x] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
 - [ ] Adding a second sensor in Python and re-running export then plan adds only that sensor's resources; removing it plans only their destruction
 - [ ] Real apply: file lands, cold instance wakes, one run launches, instance scales back to zero
 - [ ] Real apply: the same event delivered twice launches one run
-- [ ] README states the feature's cost and its trade-offs
+- [x] README states the feature's cost and its trade-offs
 
 ## Risks / unknowns
 
@@ -154,3 +154,44 @@ it passes Cloud Run IAM and direct IAP with the wake invoker's OIDC token. The
 real apply (step 7) confirms both. The wake subscription still keeps the
 shortest retention (10 minutes) so a wake that never acks cannot hold the
 instance up for long.
+
+### Steps 2 to 6 (offline)
+
+- **Wake invoker reuse.** `local.wakes_enabled` in `wake.tf` is now true for
+  `wake_schedules` or an on-demand bucket sensor wake; the account and its
+  grants keep their `[0]` addresses and the account's description is
+  unchanged. Offline plans (fake token, no backend, as CI runs them) of
+  `consolidated-starter` (consolidated and on-demand), `ondemand-no-sql` (with
+  and without a wake cron, `bucket_sensors = {}`) and `private-proxy` list
+  exactly the same resource addresses before and after this work.
+  `split-production` reads `google_project` at plan, so it cannot be planned
+  offline; its split shape is covered by the mocked `tofu test` suites.
+- **Subscriber.** Sensors are evaluated in the code server, which runs as the
+  primary service account in every mode, so that account gets
+  `roles/pubsub.subscriber` (the spec said "the code location's service
+  account"; amended).
+- **Publisher grant.** Read from `google_storage_project_service_account` per
+  distinct bucket project. That read needs real credentials at plan, so CI's
+  fake-token plan of `ondemand-no-sql` passes `bucket_sensors = {}` and the
+  example's own mocked `tofu test` plans it with the generated file.
+- **Pull subscription** never expires for inactivity (the default deletes a
+  subscription after 31 idle days) and keeps 7 days of events; ack deadline
+  120 s. **Wake subscription**: ack deadline 600 s, retention 10 minutes,
+  backoff 10 s to 600 s, unwrapped, no metadata.
+- **Kit.** The sensor starts `RUNNING` by default (a stopped sensor would
+  defeat the point); a failed batch is handed back at once (ack deadline 0);
+  non-finalize events add their type to the default run key. 30 pytest cases,
+  clients faked. The kit test suite also exports the example's definitions and
+  checks the result is byte-identical to the committed
+  `bucket_sensors.auto.tfvars.json`; the example's `tofu test` plans with that
+  file.
+- **Add/remove a second sensor** is verified only structurally: the export
+  adds or drops one key (kit tests) and every resource is `for_each`-keyed by
+  sensor name (`two_entries_are_independent`). A plan against existing state
+  was not run offline, so that box stays open for the real apply.
+- **Not verified offline**, for step 7: an unwrapped push omits
+  `Content-Type` as documented; the push's OIDC token passes Cloud Run IAM
+  and, with IAP on, direct IAP (same assumption as `wake_schedules`); older
+  projects may need `roles/iam.serviceAccountTokenCreator` for the Pub/Sub
+  service agent on the invoker (documented, not granted); the
+  acknowledge-before-submit gap (risk above) is still unmeasured.
