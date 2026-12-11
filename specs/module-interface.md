@@ -90,6 +90,46 @@ ticks). With request-priced storage such as an object-storage backend, a
 permanently-up daemon generates a steady request bill, so object-storage instances
 should run `on-demand` and be allowed to scale to zero between wakes.
 
+#### Bucket event sensors (`bucket_sensors`)
+
+Sensors in `on-demand` are evaluated only while the instance is up, so a sensor
+that polls a bucket sees nothing until the next wake. `bucket_sensors` makes a
+Cloud Storage bucket announce its own changes: an optional map, keyed by a short
+sensor key, of `{ bucket, object_name_prefix (optional), event_types (default
+["OBJECT_FINALIZE"]) }`. For each entry the module creates:
+
+- a Pub/Sub topic, and a Cloud Storage notification from the bucket to it (with the
+  publisher grant the bucket's Cloud Storage service agent needs);
+- a **pull subscription**, the durable queue the sensor reads. Events wait here
+  while the instance is down. The code location's service account gets
+  `roles/pubsub.subscriber` on it, and the code server gets its full path in
+  `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_KEY>`;
+- in `on-demand` mode with the daemon sidecar only, a **wake**: a second, push
+  subscription on the same topic that calls the webserver with an OIDC token from
+  the wake invoker service account (the one `wake_schedules` uses). Its message is
+  not read; the request only brings the instance up, and Cloud Run's idle window
+  keeps the daemon ticking long enough to evaluate the sensor.
+
+The sensor itself is an ordinary Dagster sensor in the consumer's code location:
+it pulls from the subscription named in its environment variable, yields run
+requests, and acknowledges what it handled. It never refers to waking, so the same
+definition runs unchanged in every mode
+([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)): in `split`
+and `consolidated` the topic, notification and pull subscription are created and
+the wake is not. With `ondemand_daemon = "none"` a non-empty `bucket_sensors` fails
+at plan time, because nothing would evaluate the sensor.
+
+The bucket is the consumer's and may be in another project; the module manages the
+notification on it, never the bucket. The module does not read Dagster definitions:
+the map key is the contract between the Terraform entry and the sensor, the same
+way the code-location key is for the workspace
+([workspace coupling rule](#workspace-coupling-rule)). The kit ships the sensor
+helper (see `deployment-kit.md`).
+
+Delivery is at least once. A run request's `run_key` is derived from the object's
+name and generation, so a redelivered event launches no second run. A failed
+evaluation acknowledges nothing and the events are redelivered.
+
 ### Cost documentation
 
 The README states each mode's always-on floor and the break-even points between

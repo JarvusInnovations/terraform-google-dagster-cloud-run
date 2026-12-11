@@ -41,6 +41,24 @@ uses: host `${CODE_SERVER_HOST_<UPPERCASED_KEY>}`, port 3030. This is the consum
 side of the [workspace coupling rule](module-interface.md#workspace-coupling-rule) —
 the kit and the module derive from one key so they cannot drift apart silently.
 
+## Bucket sensor helper
+
+One importable Python file, `kit/bucket_sensor.py`, that the consumer copies into
+(or vendors beside) their code location. It provides `bucket_sensor(key, job=...)`,
+a decorator that builds a normal Dagster sensor for one entry of the module's
+[`bucket_sensors`](module-interface.md#bucket-event-sensors-bucket_sensors) map:
+
+- reads the subscription path from `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_KEY>`
+  and fails loudly at evaluation, naming the variable, when it is unset;
+- pulls a bounded batch, calls the decorated function once per object event with
+  the bucket, object name, generation and event type, and passes through the run
+  requests it yields, filling `run_key` from object name and generation when the
+  function leaves it unset;
+- acknowledges only after the function has handled the whole batch without error.
+
+It depends on `dagster` and `google-cloud-pubsub` only, and is covered by unit
+tests that run without Google credentials.
+
 ## Validation posture
 
 Kit templates are exercised by the examples: each example's README walks from
