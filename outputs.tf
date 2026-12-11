@@ -70,6 +70,17 @@ output "state_bucket_name" {
 
 # Wake invoker output
 output "wake_service_account_email" {
-  description = "Email of the service account Cloud Scheduler wakes the on-demand service with, or null without wake_schedules"
+  description = "Email of the service account that wakes the on-demand service (wake_schedules jobs and bucket sensors' wake pushes), or null when neither needs it"
   value       = one(google_service_account.wake[*].email)
+}
+
+# Bucket sensor outputs
+output "bucket_sensor_topics" {
+  description = "Map of bucket sensor names to the Pub/Sub topic IDs their buckets notify"
+  value       = { for k, v in google_pubsub_topic.bucket_sensor : k => v.id }
+}
+
+output "bucket_sensor_subscriptions" {
+  description = "Map of bucket sensor names to the pull subscription paths their sensors read (also injected as DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_NAME>)"
+  value       = { for k, v in google_pubsub_subscription.bucket_sensor : k => v.id }
 }

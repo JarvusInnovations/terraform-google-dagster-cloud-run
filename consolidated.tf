@@ -160,6 +160,16 @@ resource "google_cloud_run_v2_service" "consolidated" {
         }
       }
 
+      # Pull subscriptions of the bucket sensors (bucket_sensors.tf); sensors
+      # are evaluated here, in the code server.
+      dynamic "env" {
+        for_each = lookup(local.bucket_sensor_env, local.consolidated_location_key, {})
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
       dynamic "env" {
         for_each = local.postgres_secret_env
         content {

@@ -417,3 +417,51 @@ variable "wake_time_zone" {
   type        = string
   default     = "Etc/UTC"
 }
+
+# --- Bucket event sensors ----------------------------------------------------
+
+variable "bucket_sensors" {
+  description = <<-EOT
+    Cloud Storage buckets that announce their changes to Dagster sensors. Do not
+    write this by hand: the kit's export command (kit/bucket_sensor.py) generates
+    it from the code location's definitions as bucket_sensors.auto.tfvars.json.
+    Map key is the Dagster sensor's name (lowercase letters, digits and
+    underscores, starting with a letter, at most 63 characters); it becomes part
+    of the Pub/Sub resource names and of the env var
+    DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_KEY>. Per entry:
+      - bucket:             the bucket to watch (the module manages a
+                            notification on it, never the bucket)
+      - bucket_project:     the bucket's project, for the publisher grant to its
+                            Cloud Storage service agent. Default project_id.
+      - object_name_prefix: only objects whose names start with this
+      - event_types:        default ["OBJECT_FINALIZE"]
+      - code_location:      the code_locations key whose code server evaluates
+                            the sensor. Optional when there is one location.
+    Each entry creates a topic, the bucket notification, a pull subscription the
+    sensor reads, and in on-demand mode with the daemon sidecar a push
+    subscription that wakes the instance. Fails at plan time with
+    ondemand_daemon = "none".
+  EOT
+  type = map(object({
+    bucket             = string
+    bucket_project     = optional(string)
+    object_name_prefix = optional(string)
+    event_types        = optional(list(string), ["OBJECT_FINALIZE"])
+    code_location      = optional(string)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k in keys(var.bucket_sensors) : can(regex("^[a-z][a-z0-9_]{0,62}$", k))])
+    error_message = "bucket_sensors keys must be Dagster sensor names of 1-63 characters: a lowercase letter, then lowercase letters, digits or underscores."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for s in values(var.bucket_sensors) : concat([length(s.event_types) > 0], [
+        for t in s.event_types : contains(["OBJECT_FINALIZE", "OBJECT_METADATA_UPDATE", "OBJECT_DELETE", "OBJECT_ARCHIVE"], t)
+      ])
+    ]))
+    error_message = "bucket_sensors event_types must be a non-empty list of OBJECT_FINALIZE, OBJECT_METADATA_UPDATE, OBJECT_DELETE or OBJECT_ARCHIVE."
+  }
+}
