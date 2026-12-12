@@ -86,8 +86,8 @@ spec sections; neither needs the other to work.
 
 ## Validation
 
-- [ ] Step 1's proof passes as tests in `kit/tests/` and is recorded in Notes
-- [ ] `kit` unit tests pass without Google credentials
+- [x] Step 1's proof passes as tests in `kit/tests/` and is recorded in Notes
+- [x] `kit` unit tests pass without Google credentials
 - [ ] `tofu fmt -check -recursive`, `tofu validate` at root and in all examples, and `tofu test` pass
 - [ ] Existing examples plan with no resource address changed; a deployment using `wake_schedules` without IAP plans no change
 - [ ] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
@@ -136,3 +136,74 @@ display come from schedule storage and the cron string, not from the daemon;
 `launch_scheduled_runs_for_schedule` is the per-schedule function the daemon
 itself calls, and after a gap it launches only the latest missed tick with its
 original scheduled time.
+
+### Step 1: the tick (measured 2026-12-12)
+
+Dagster 1.13.33 (what `kit/uv.lock` resolves), sqlite storage in a temporary
+`DAGSTER_HOME`, `kit/tests/test_cloud_scheduler.py` against
+`kit/tests/schedule_defs.py`. The test run launcher is Dagster's
+`MockedRunLauncher` (records, executes nothing); the Cloud Scheduler client and
+the wake's HTTP and token calls are faked. All five proofs pass:
+
+1. **In-process load, one named schedule.** The tick builds an
+   `InProcessCodeLocationOrigin` (module, `location_name` = the
+   `code_locations` key) inside a `WorkspaceProcessContext` with
+   `InProcessWorkspaceLoadTarget`: no code server, no gRPC subprocess. It finds
+   the `RemoteSchedule` by name and calls
+   `dagster._scheduler.scheduler.launch_scheduled_runs_for_schedule_iterator`
+   (the daemon's own per-schedule function; the non-iterator wrapper hides
+   errors). Only that schedule gets a tick.
+2. **Native tick and run.** One `SUCCESS` tick at the cron timestamp, returned by
+   `instance.get_ticks`; its `selector_id` equals
+   `InstigatorSelector(location, "__repository__", name)`, so a webserver that
+   loads the same location over gRPC reads it (tick storage keys on the
+   selector, not on the origin type). The run carries `dagster/schedule_name`,
+   `dagster/tick` and the scheduled time, and `remote_job_origin.location_name`
+   is the location key. In this version the scheduled-time tag is the hidden
+   `.dagster/scheduled_execution_time`, not `dagster/...`.
+3. **Once per cron time.** A second call in the same minute writes no tick and
+   launches nothing; a call hours late launches only the latest missed time.
+4. **Toggle.** A schedule off launches nothing (exit 0, no tick).
+   `instance.start_schedule` / `stop_schedule` / `reset_schedule`, the calls
+   dagster-graphql's toggle mutations make (dagster-graphql is not in the kit's
+   environment, so that link is from upstream source, not measured here), turn it
+   on and off for the next tick. A `default_status=RUNNING` schedule with no
+   stored state fires.
+5. **Daemon and class.** With `scheduler:` set to `CloudSchedulerScheduler`,
+   `instance.get_required_daemon_types()` and
+   `dagster._daemon.controller.create_daemons_from_instance` drop `SCHEDULER`
+   (`SENSOR` stays); with no `scheduler:` key it is there. The toggle calls reach
+   the class, which pauses or resumes only the jobs whose id is
+   `<name_prefix>-schedule-<schedule>-<8 hex>`, and a Cloud Scheduler error is
+   logged while the toggle still succeeds.
+
+Worked around:
+
+- **First tick of a never-toggled default-running schedule.** The daemon
+  records such a schedule as started at its first pass and fires from the next
+  cron time. Cloud Scheduler calls at the cron time itself, so the tick creates
+  the `DECLARED_IN_CODE` state with its start at the latest cron time at or
+  before now; otherwise the first tick after every deploy would be lost.
+- **Retries.** With Dagster's default `max_tick_retries = 0`, a failed tick is
+  never evaluated again, so a Cloud Scheduler retry would do nothing. The class
+  defaults `max_tick_retries` to 5 (config), and a test shows a failed tick
+  re-evaluated to success by the next call.
+- **`python -m cloud_scheduler`** runs the file as `__main__`, a second copy of
+  the class; `__main__` hands over to the imported module so the tick's
+  `isinstance` check sees the class the instance loaded.
+- `dagster._scheduler.scheduler` is imported inside the tick: importing it at
+  module top, before `dagster._daemon`, is a circular import in this version.
+
+Spec gaps found: the tick needs `--code-location` (the workspace's
+`location_name`) as well as `--module`, because tick history and state are keyed
+by location name, and an in-process location is otherwise named
+`<<in_process>>`. Dagster's default run coordinator in 1.13 is the queued one,
+so a `dagster.yaml` that names no `run_coordinator` gets the wake behaviour too.
+
+Still doubtful (for the real apply): a run created by the tick records an
+in-process code location origin rather than the gRPC one; the run launcher reads
+only the location name from it, and the run worker uses the job's Python origin
+(module and working directory of the tick Job, the same image), but the UI's
+handling of such a run is unmeasured. A Cloud Scheduler call that lands before
+the cron time (clock skew) fires nothing for that time.
+
