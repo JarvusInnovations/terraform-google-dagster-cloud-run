@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import KIT
+from conftest import EXAMPLE, KIT
 from dagster import DagsterInstance
 from dagster._core.definitions.selector import InstigatorSelector
 from dagster._core.scheduler.instigation import InstigatorStatus, TickStatus
@@ -350,7 +350,8 @@ def test_toggle_pauses_and_resumes_only_this_schedules_jobs(instance, cloud):
 def test_cloud_scheduler_failure_never_fails_the_toggle(instance, cloud, caplog):
     cloud.fail = RuntimeError("permission denied")
     schedule = remote_schedule(instance, "hourly")
-    with caplog.at_level(logging.ERROR, logger="dagster.cloud_scheduler"):
+    # Started before the tick's time: the start is stored with the real clock.
+    with caplog.at_level(logging.ERROR, logger="dagster.cloud_scheduler"), freeze_time(at(2026, 12, 12, 10, 30)):
         state = instance.start_schedule(schedule)
     assert state.status == InstigatorStatus.RUNNING
     assert "could not resume" in caplog.text and "permission denied" in caplog.text
@@ -726,3 +727,23 @@ def test_export_runs_as_a_module(tmp_path):
         "time_zone": "America/New_York",
     }
     assert schedules["hourly"]["paused"] is True
+
+
+def test_example_export_matches_the_committed_file(tmp_path):
+    """The ondemand-no-sql example plans with the file its definitions export,
+    and a second export writes an identical file."""
+    outs = []
+    for n in (1, 2):
+        out = tmp_path / f"schedules{n}.auto.tfvars.json"
+        result = subprocess.run(
+            [sys.executable, "-m", "cloud_scheduler", "export", "--module", "my_pipeline.definitions",
+             "--code-location", "pipeline", "--out", str(out)],
+            cwd=EXAMPLE,
+            env={"PYTHONPATH": str(KIT), "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        outs.append(out.read_bytes())
+    assert outs[0] == outs[1] == (EXAMPLE / "schedules.auto.tfvars.json").read_bytes()
