@@ -143,7 +143,10 @@ from zero with no instance started, and with `ondemand_daemon = "none"` schedule
 work at all. One exception: a deployment on the queued run coordinator needs a
 daemon to start the run the tick enqueues. There, in `on-demand` with the daemon
 sidecar, the tick process finishes by waking the instance with the same request a
-`wake_schedules` job makes; with `ondemand_daemon = "none"` and a queued
+`wake_schedules` job makes, but only when a run is waiting: one the tick just
+submitted, or one of that schedule's runs still queued (a retry after a failed
+wake). A tick that skipped, or whose cron time already fired with nothing left
+queued, does not wake the instance; with `ondemand_daemon = "none"` and a queued
 coordinator nothing could start the run, and the module cannot see which
 coordinator `dagster.yaml` names, so it tells the tick process there is no
 daemon and the tick refuses to fire, failing loudly and naming the setting.

@@ -119,7 +119,14 @@ would not evaluate the failed tick again. A schedule that is on by default and
 has never been toggled has no stored state yet; the tick creates that state
 starting at the latest cron time, so the first tick after a deploy fires. When the instance's run coordinator is
 the queued one (Dagster's default when `dagster.yaml` names none) and a wake URL is set in its environment, it ends by requesting
-that URL so a daemon comes up to start the run.
+that URL so a daemon comes up to start the run, but only when a run is waiting
+for one: a run this tick just submitted, or a run of this schedule (Dagster's
+own `dagster/schedule_name` tag, in this code location) still `QUEUED`. The
+second case is a retry whose first attempt queued the run and then failed at
+the wake: the retry is deduplicated and submits nothing, yet the run still
+needs a daemon. A tick that evaluated to a skip, or found its cron time already
+fired with nothing left in the queue, wakes nothing. A failed wake request
+fails the tick, so the tick Job's retry tries the wake again.
 
 **The export.** `python -m cloud_scheduler export --module <definitions module>
 --code-location <key> --out schedules.auto.tfvars.json` loads the definitions and
