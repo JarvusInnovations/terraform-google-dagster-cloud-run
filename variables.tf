@@ -465,3 +465,65 @@ variable "bucket_sensors" {
     error_message = "bucket_sensors event_types must be a non-empty list of OBJECT_FINALIZE, OBJECT_METADATA_UPDATE, OBJECT_DELETE or OBJECT_ARCHIVE."
   }
 }
+
+# --- Schedules fired by Cloud Scheduler ----------------------------------------
+
+variable "schedules" {
+  description = <<-EOT
+    Dagster schedules fired by Cloud Scheduler, with no daemon. Do not write
+    this by hand: the kit's export (python -m cloud_scheduler export, in
+    kit/cloud_scheduler.py) generates it from the code location's definitions
+    as schedules.auto.tfvars.json. Map key is the Dagster schedule's name
+    (letters, digits and underscores). Per entry:
+      - crons:         one or more five-field cron strings (Cloud Scheduler
+                       syntax); each becomes one Cloud Scheduler job named
+                       <name_prefix>-schedule-<name>-<8 hex of sha1(cron)>
+      - time_zone:     tz database name, default "Etc/UTC"
+      - paused:        a new job's starting state only (the schedule's default
+                       status); ignored afterwards, because the UI toggle owns it
+      - code_location: the code_locations key the schedule lives in. Optional
+                       when there is one location.
+    Each code location with schedules gets one tick Cloud Run Job (the kit's
+    tick, on the code-server image, as the run worker's service account). The
+    images' dagster.yaml must name the kit's CloudSchedulerScheduler, or the
+    tick refuses to run. With ondemand_daemon = "none" the dagster.yaml must
+    also use the default (non-queued) run coordinator: nothing would start a
+    queued run, and the module cannot read dagster.yaml to check.
+  EOT
+  type = map(object({
+    crons         = list(string)
+    time_zone     = optional(string, "Etc/UTC")
+    paused        = optional(bool, false)
+    code_location = optional(string)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k in keys(var.schedules) : can(regex("^[A-Za-z0-9_]{1,400}$", k))])
+    error_message = "schedules keys must be Dagster schedule names: 1-400 letters, digits or underscores."
+  }
+
+  validation {
+    condition = alltrue([
+      for s in values(var.schedules) : length(s.crons) > 0 && length(distinct(s.crons)) == length(s.crons) && alltrue([
+        for c in s.crons : can(regex("^[^ ]+( [^ ]+){4}$", c))
+      ])
+    ])
+    error_message = "Each schedules entry needs a non-empty list of distinct five-field cron strings separated by single spaces (e.g. \"0 6 * * *\"); macros such as @daily and a seconds field are not accepted. Re-run the kit's export, which writes them out."
+  }
+}
+
+variable "schedule_tick_resources" {
+  description = "CPU and memory of each schedule tick Cloud Run Job. The tick loads the code location's definitions in-process, so give it what the code server needs to import them."
+  type = object({
+    cpu    = optional(string, "1")
+    memory = optional(string, "1Gi")
+  })
+  default = {}
+}
+
+variable "schedule_pause_role" {
+  description = "With schedules, create a custom project role holding only cloudscheduler.jobs.get, list, pause and resume, and grant it to the primary service account, so the UI's schedule toggle also pauses and resumes the schedule's Cloud Scheduler jobs. Set false where the deployer cannot create custom roles (iam.roles.create): the toggle then still works through the tick's own check, and a stopped schedule's jobs keep starting a tick that does nothing."
+  type        = bool
+  default     = true
+}
