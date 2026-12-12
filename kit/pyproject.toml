@@ -1,0 +1,17 @@
+[project]
+name = "dagster-cloud-run-kit"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "dagster>=1.13.33",
+    "google-cloud-pubsub>=2.44.1",
+    "google-cloud-storage>=3.18.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

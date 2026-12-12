@@ -29,6 +29,14 @@ resource "google_service_account" "dagster" {
       condition     = length(var.wake_schedules) == 0 || (local.is_ondemand && var.ondemand_daemon == "sidecar")
       error_message = "wake_schedules requires deployment_mode = \"on-demand\" with ondemand_daemon = \"sidecar\": other modes are always up, and without the daemon there is nothing to wake for."
     }
+    precondition {
+      condition     = length(var.bucket_sensors) == 0 || local.runs_daemon_sidecar
+      error_message = "bucket_sensors requires the daemon: with ondemand_daemon = \"none\" nothing would evaluate the sensors. Remove the bucket sensors or set ondemand_daemon = \"sidecar\"."
+    }
+    precondition {
+      condition     = alltrue([for s in values(local.bucket_sensors) : contains(keys(var.code_locations), coalesce(s.code_location, "-"))])
+      error_message = "Every bucket_sensors entry needs a code_location that is a key of code_locations (it may be omitted only when there is exactly one code location). Re-run the kit's export with the right --code-location."
+    }
   }
 }
 

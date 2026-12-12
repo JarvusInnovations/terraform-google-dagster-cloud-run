@@ -90,6 +90,76 @@ ticks). With request-priced storage such as an object-storage backend, a
 permanently-up daemon generates a steady request bill, so object-storage instances
 should run `on-demand` and be allowed to scale to zero between wakes.
 
+#### Bucket event sensors (`bucket_sensors`)
+
+Sensors in `on-demand` are evaluated only while the instance is up, so a sensor
+that polls a bucket sees nothing until the next wake. A bucket sensor makes a
+Cloud Storage bucket announce its own changes.
+
+**A bucket sensor is declared once, in the consumer's Python, and nowhere else.**
+The kit's `bucket_sensor(bucket=..., prefix=..., job=...)` decorator defines it
+(see `deployment-kit.md`). At deploy time the kit's export command loads the code
+location's definitions and writes every bucket sensor it finds to a
+`bucket_sensors.auto.tfvars.json` file, which the same `tofu apply` that moves the
+images then reads. Nobody writes or edits that file: adding a sensor to the code
+and deploying creates its cloud resources, and removing it destroys them.
+
+The module's input is the `bucket_sensors` variable that file fills: a map, keyed
+by the Dagster sensor's name, of `{ bucket, bucket_project (default
+project_id), object_name_prefix (optional), event_types (default
+["OBJECT_FINALIZE"]), code_location (optional when there is exactly one) }`.
+The key becomes part of resource names and of an env var name, so it must be 1–63
+characters: a lowercase letter, then lowercase letters, digits or underscores; a
+`code_location` that is not a `code_locations` key fails at plan time. For each
+entry, with every resource keyed by the sensor name so entries are independent,
+the module creates:
+
+- a Pub/Sub topic, and a Cloud Storage notification from the bucket to it (with the
+  publisher grant the Cloud Storage service agent of `bucket_project` needs);
+- a **pull subscription**, the durable queue the sensor reads. Events wait here
+  while the instance is down (up to Pub/Sub's 7-day maximum retention; the
+  subscription never expires for inactivity). The service account the code
+  server runs as (the primary service account, in every mode) gets
+  `roles/pubsub.subscriber` on it, and the code server gets its full path in
+  `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_KEY>`;
+- in `on-demand` mode with the daemon sidecar only, a **wake**: a second, push
+  subscription on the same topic that calls the webserver with an OIDC token from
+  the wake invoker service account (the one `wake_schedules` uses, created when
+  either feature needs it). Its message is not read; the request only brings the
+  instance up, and Cloud Run's idle window keeps the daemon ticking long enough
+  to evaluate the sensor. The request is a `POST` to
+  `<path_prefix>/graphql?query=%7B__typename%7D` with **payload unwrapping**
+  (no wrapper, no metadata headers). A wrapped push carries
+  `Content-Type: application/json`, which every webserver route either rejects
+  (405 or 400) or turns into a write; an unwrapped push carries no
+  `Content-Type`, so the GraphQL endpoint reads the read-only query from the URL
+  and answers 200. The wake keeps its messages only 10 minutes (the minimum),
+  so a wake that is never acknowledged stops retrying instead of holding the
+  instance up.
+
+The sensor itself is an ordinary Dagster sensor in the consumer's code location:
+it pulls from the subscription named in its environment variable, yields run
+requests, and acknowledges what it handled. It never refers to waking, so the same
+definition runs unchanged in every mode
+([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)): in `split`
+and `consolidated` the topic, notification and pull subscription are created and
+the wake is not. With `ondemand_daemon = "none"` a non-empty `bucket_sensors` fails
+at plan time, because nothing would evaluate the sensor.
+
+The bucket is the consumer's and may be in another project; the module manages the
+notification on it, never the bucket. The module itself still reads no Dagster
+definitions: the kit's export does, and the generated file is the whole interface
+between them, so every resource stays in Terraform state and a deploy remains one
+`tofu apply`
+([Terraform is the image mover](principles.md#terraform-is-the-image-mover--never-ignore-image-changes)).
+A deploy that skips the export leaves the previous file in place, so sensors never
+vanish by omission; the export fails, and the deploy with it, when the definitions
+do not load.
+
+Delivery is at least once. A run request's `run_key` is derived from the object's
+name and generation, so a redelivered event launches no second run. A failed
+evaluation acknowledges nothing and the events are redelivered.
+
 ### Cost documentation
 
 The README states each mode's always-on floor and the break-even points between
@@ -235,6 +305,7 @@ pins would roll back deployed images.
 - Per-location service account emails
 - Per-location run-worker Job names (for `dagster.yaml` run-launcher config)
 - HMAC key references where issued
+- Bucket sensor topics and pull subscriptions, by sensor name
 
 ## Principles
 

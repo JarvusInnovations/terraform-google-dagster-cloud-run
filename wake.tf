@@ -1,4 +1,5 @@
-# Optional wake-ups for deployment_mode = "on-demand" (var.wake_schedules).
+# Optional wake-ups for deployment_mode = "on-demand" (var.wake_schedules, and
+# the invoker identity bucket sensors' wake pushes use; see bucket_sensors.tf).
 #
 # An on-demand instance runs its daemon sidecar only while the instance is up,
 # so schedules fire only then. Each entry in var.wake_schedules creates a Cloud
@@ -14,7 +15,11 @@
 # Mode/daemon checks are preconditions on google_service_account.dagster.
 
 locals {
-  wakes_enabled = length(var.wake_schedules) > 0
+  # The invoker account serves both wake carriers: Cloud Scheduler jobs
+  # (wake_schedules) and bucket sensors' push subscriptions (bucket_sensors.tf).
+  # Its addresses stay count-indexed [0] whichever feature turns it on, and its
+  # description is left as first released so existing deployments see no diff.
+  wakes_enabled = length(var.wake_schedules) > 0 || local.bucket_sensor_wakes_enabled
 }
 
 resource "google_service_account" "wake" {

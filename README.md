@@ -168,6 +168,105 @@ instance that never scales to zero turns that polling into a steady bill, so
 run object-storage instances `on-demand` and let them scale to zero between
 wakes.
 
+### Bucket sensors
+
+A bucket sensor starts a run when a file lands in a Cloud Storage bucket, with
+nobody opening the UI and no timer. It works in every mode; in `on-demand` the
+bucket's own notification wakes the instance.
+
+**Declare it once, in Python**, with the kit's decorator
+([`kit/bucket_sensor.py`](kit/bucket_sensor.py), copied to your build context
+root beside your package):
+
+```python
+from bucket_sensor import BucketEvent, bucket_sensor
+
+@bucket_sensor(bucket="my-landing-bucket", prefix="incoming/", job=ingest_file)
+def landing_files(context, event: BucketEvent):
+    return dg.RunRequest(run_config=...)  # run_key defaults to "<name>#<generation>"
+```
+
+**Export it at deploy time**, from the code-server image you just built, into
+the directory you run `tofu apply` in:
+
+```sh
+docker run --rm -v "$PWD:/out" -w /opt/dagster <code-server-image> \
+  python -m bucket_sensor export --module my_pipeline.definitions \
+  --code-location pipeline --out /out/bucket_sensors.auto.tfvars.json
+tofu apply ...
+```
+
+and pass it through your root module (`bucket_sensors = var.bucket_sensors`),
+as [`examples/ondemand-no-sql`](examples/ondemand-no-sql/) does.
+`bucket_sensors.auto.tfvars.json` is **generated**: commit it or have the
+pipeline produce it, but never edit it. Adding a sensor in Python and
+deploying creates its resources; removing it destroys them. A deploy that
+skips the export applies the previous file, so sensors never vanish by
+omission, and the export fails (and the deploy with it) when the definitions
+do not import. The export imports your code: definitions that need secrets or
+network at import time fail there, so read those lazily (in resources or at
+run time), or run the export with the same environment shape as the code
+server.
+
+**What the module creates per sensor**, keyed by its name so entries are
+independent: a Pub/Sub topic `<name_prefix>-bs-<name>`; a notification from
+the bucket to it, with `roles/pubsub.publisher` for the Cloud Storage service
+agent of the bucket's project (`bucket_project` in the decorator, default
+`project_id`); a pull subscription that keeps events up to 7 days while the
+instance is down, consumable by the primary service account the code server
+runs as, its path in `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<NAME>` on the code
+server; and, in `on-demand` with the daemon sidecar only, a push subscription
+that wakes the instance. The wake is an unwrapped push (no `Content-Type`) of
+`POST <path_prefix>/graphql?query={__typename}`, a read-only query, with an
+OIDC token from the same invoker account `wake_schedules` uses
+(`wake_service_account_email`). With `ondemand_daemon = "none"` the plan fails:
+nothing would evaluate the sensor.
+
+Before the first apply: enable `pubsub.googleapis.com`; the identity running
+`tofu apply` needs `iam.serviceAccounts.actAs` on the invoker account and
+permission to manage notifications on the bucket (it may be in another
+project; the module manages the notification, never the bucket). In projects
+created before April 2021, Pub/Sub's service agent may also need
+`roles/iam.serviceAccountTokenCreator` to mint the push's OIDC token. Grant
+the run worker access to the bucket with `bucket_grants` as usual.
+
+**Delivery is at least once.** A redelivered event yields the same `run_key`,
+so Dagster launches no second run. The sensor acknowledges a batch only after
+your function handled all of it; on an error nothing is acknowledged and the
+events come back. For local development set `DAGSTER_BUCKET_SENSOR_POLL=1`
+and the sensor lists the bucket instead of reading Pub/Sub.
+
+**Trade-offs.**
+
+- *A busy bucket keeps the instance up.* Every event is a request that
+  restarts Cloud Run's idle window. A bucket written to more often than about
+  every 15 minutes holds an `on-demand` instance up all day, which costs about
+  what `consolidated` does (below) plus the daemon's storage polling. Narrow
+  the sensor with `prefix`, and write intermediate files elsewhere.
+- *Acknowledged before the runs are submitted.* The sensor acknowledges when
+  its tick returns; the daemon submits the runs just after. If the instance
+  dies in that gap the events are gone. Rare, but not covered yet.
+- *A cold start can outlast the first push.* The wake allows 600 seconds for
+  a response and retries with backoff for up to 10 minutes; a retry lands on
+  the same single instance, so it does not add a second wake.
+
+**Cost** (estimates: us-central1, Cloud Run instance-based billing at $0.000018
+per vCPU-second and $0.000002 per GiB-second, Pub/Sub at $40 per TiB after the
+first 10 GiB a month, 1 KB minimum per request; [Cloud Run
+pricing](https://cloud.google.com/run/pricing) and [Pub/Sub
+pricing](https://cloud.google.com/pubsub/pricing), read 2026-12-11; before any
+free tier):
+
+| What | Estimate |
+| --- | --- |
+| Pub/Sub, per event (publish, push and pull, ~3 KB billed) | about 10 GiB free covers roughly 3 million events a month; after that about $0.0001 per 1,000 events |
+| One wake of the default no-SQL on-demand instance (1 vCPU / 2 GiB, ~2 min cold start + ~15 min idle window ≈ 1,020 s) | about $0.022 |
+| A file a few times a day (say 4 separate wakes a day, 120 a month) | about $2.70 a month, inside Cloud Run's free tier (240,000 vCPU-seconds, 450,000 GiB-seconds) if nothing else uses it |
+| A bucket busy all day (instance never idles 15 minutes) | about $58 a month (730 h × $0.079/h), the same as running that sizing always on |
+| `split` or `consolidated` | no wake; Pub/Sub only |
+
+Events that arrive while the instance is already up add nothing but Pub/Sub.
+
 ### Running without the daemon
 
 `ondemand_daemon = "none"` (on-demand only; default `"sidecar"`) drops the
