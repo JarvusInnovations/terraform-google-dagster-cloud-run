@@ -9,9 +9,14 @@
 # daemon ticks through the schedule. The consumer writes each cron already
 # offset; nothing here reads Dagster's schedule definitions.
 #
-# The job authenticates with an OIDC token from a dedicated invoker service
-# account that holds only roles/run.invoker on the webserver Service (and IAP
-# access when IAP is enabled), so it works with every ingress posture.
+# The job authenticates as a dedicated invoker service account that holds only
+# roles/run.invoker on the webserver Service, and IAP access when IAP is on.
+# Without IAP it sends an OIDC token, which Cloud Run checks. With IAP, IAP
+# checks the request first and accepts a service account's OIDC token only when
+# its audience is an OAuth client ID, which Google's managed IAP client does not
+# give; so with iap_allowed_domain set the job sends an OAuth access token with
+# the openid and userinfo.email scopes instead. (Bucket sensors' Pub/Sub wake
+# pushes can carry only an OIDC token, so behind IAP they are still refused.)
 # Mode/daemon checks are preconditions on google_service_account.dagster.
 
 locals {
@@ -72,9 +77,20 @@ resource "google_cloud_scheduler_job" "wake" {
     http_method = "GET"
     uri         = "${local.webserver_service_uri}${var.path_prefix}/server_info"
 
-    oidc_token {
-      service_account_email = google_service_account.wake[0].email
-      audience              = local.webserver_service_uri
+    dynamic "oidc_token" {
+      for_each = var.iap_allowed_domain == null ? [1] : []
+      content {
+        service_account_email = google_service_account.wake[0].email
+        audience              = local.webserver_service_uri
+      }
+    }
+
+    dynamic "oauth_token" {
+      for_each = var.iap_allowed_domain != null ? [1] : []
+      content {
+        service_account_email = google_service_account.wake[0].email
+        scope                 = "openid https://www.googleapis.com/auth/userinfo.email"
+      }
     }
   }
 
