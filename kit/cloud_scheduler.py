@@ -44,7 +44,9 @@ many such retries Dagster re-evaluates a failed tick for. With the queued run
 coordinator and ``DAGSTER_SCHEDULE_TICK_WAKE_URL`` set, it finally requests
 that URL so an instance (and its daemon) comes up to start the queued run;
 ``DAGSTER_SCHEDULE_TICK_WAKE_AUTH`` = ``access_token`` or ``id_token`` adds a
-Google token to that request.
+Google token to that request. With ``DAGSTER_SCHEDULE_TICK_NO_DAEMON`` set (the
+module sets it when the deployment runs no daemon) and the queued run
+coordinator, it fires nothing and fails, since the run would never start.
 
 **The export** writes every schedule in a code location's definitions as the
 module's ``schedules`` map, for the same ``tofu apply`` that moves the images::
@@ -102,6 +104,7 @@ log = logging.getLogger("dagster.cloud_scheduler")
 
 WAKE_URL_ENV = "DAGSTER_SCHEDULE_TICK_WAKE_URL"
 WAKE_AUTH_ENV = "DAGSTER_SCHEDULE_TICK_WAKE_AUTH"
+NO_DAEMON_ENV = "DAGSTER_SCHEDULE_TICK_NO_DAEMON"
 DEFAULT_MAX_TICK_RETRIES = 5
 IAP_SCOPES = ("openid", "https://www.googleapis.com/auth/userinfo.email")
 
@@ -443,6 +446,14 @@ def tick(
     if instance is None:
         with DagsterInstance.get() as owned:
             return tick(module_name, code_location, schedule_name, owned, now)
+    if os.environ.get(NO_DAEMON_ENV) and _uses_queued_coordinator(instance):
+        # The module sets this when the deployment runs no daemon at all: a run
+        # queued now would never start, so fire nothing and fail loudly.
+        raise TickError(
+            "the instance uses the queued run coordinator but this deployment runs no daemon"
+            " (ondemand_daemon = \"none\"), so a queued run would never start; set Dagster's"
+            " default run coordinator in dagster.yaml"
+        )
     result = fire(instance, module_name, code_location, schedule_name, now)
     if result.errors:
         raise TickError(

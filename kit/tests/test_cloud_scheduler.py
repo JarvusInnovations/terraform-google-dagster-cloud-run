@@ -112,6 +112,7 @@ def make_instance(tmp_path, monkeypatch):
     monkeypatch.chdir(TESTS)
     monkeypatch.delenv(cloud_scheduler.WAKE_URL_ENV, raising=False)
     monkeypatch.delenv(cloud_scheduler.WAKE_AUTH_ENV, raising=False)
+    monkeypatch.delenv(cloud_scheduler.NO_DAEMON_ENV, raising=False)
     opened = []
 
     def make(yaml: str = OUR_SCHEDULER + MOCK_LAUNCHER) -> DagsterInstance:
@@ -443,6 +444,17 @@ def test_failed_wake_fails_the_tick(make_instance, monkeypatch):
     with pytest.raises(cloud_scheduler.TickError, match="wake request failed"):
         cloud_scheduler.tick(MODULE, LOCATION, "nightly", instance, at(2026, 12, 12, 7, 0, 3))
     assert len(runs(instance, "nightly")) == 1  # the run is queued all the same
+
+
+def test_no_daemon_with_queued_coordinator_fires_nothing(make_instance, monkeypatch):
+    monkeypatch.setenv(cloud_scheduler.NO_DAEMON_ENV, "1")
+    queued = make_instance(OUR_SCHEDULER + QUEUED)
+    with pytest.raises(cloud_scheduler.TickError, match="no daemon"):
+        cloud_scheduler.tick(MODULE, LOCATION, "nightly", queued, at(2026, 12, 12, 7, 0, 3))
+    assert runs(queued, "nightly") == [] and ticks(queued, "nightly") == []
+    direct = make_instance()  # default run coordinator: the tick launches the run itself
+    cloud_scheduler.tick(MODULE, LOCATION, "nightly", direct, at(2026, 12, 12, 7, 0, 3))
+    assert len(runs(direct, "nightly")) == 1
 
 
 # --- The command line, end to end in a subprocess ----------------------------------
