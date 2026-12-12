@@ -89,6 +89,34 @@ the polling fallback), and are covered by unit tests (`kit/tests/`, run with
 `uv run pytest` from `kit/`) that fake both clients and run without Google
 credentials or network.
 
+## Schedule wakes
+
+One importable Python file, `kit/schedule_wakes.py`, holding only an export. There
+is no decorator: the consumer's schedules are plain Dagster schedules
+([`schedule_wakes`](module-interface.md#schedule-wakes-from-the-definitions-schedule_wakes)).
+
+`python -m schedule_wakes export --module <definitions module> --out
+schedule_wakes.auto.tfvars.json` loads the definitions and writes the module's
+`schedule_wakes` map as JSON, one entry per schedule, sorted, so an unchanged set
+of schedules writes an identical file. For each schedule it writes:
+
+- `crons`: the schedule's cron string, or each of them when it has several. A
+  standard five-field expression passes through unchanged. The macros `@hourly`,
+  `@daily`, `@weekly`, `@monthly` and `@yearly` are written out as five fields.
+  Anything Cloud Scheduler cannot run as written (a seconds field, a schedule
+  whose times come from a function rather than a cron string) fails the export,
+  naming the schedule; nothing is silently skipped.
+- `time_zone`: the schedule's `execution_timezone`, or `Etc/UTC` when unset.
+
+It prints a warning for each schedule that fires more often than every 15
+minutes, since such a schedule keeps an `on-demand` instance up all day. Like the
+bucket sensor export it exits non-zero, leaving any previous file untouched, when
+the definitions fail to import or load, and it runs in the deploy pipeline from
+the code-server image just built, before `tofu apply`.
+
+It depends on `dagster` only and is covered by unit tests in `kit/tests/` that run
+without Google credentials or network.
+
 ## Validation posture
 
 Kit templates are exercised by the examples: each example's README walks from
