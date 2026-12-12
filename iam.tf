@@ -37,6 +37,10 @@ resource "google_service_account" "dagster" {
       condition     = alltrue([for s in values(local.bucket_sensors) : contains(keys(var.code_locations), coalesce(s.code_location, "-"))])
       error_message = "Every bucket_sensors entry needs a code_location that is a key of code_locations (it may be omitted only when there is exactly one code location). Re-run the kit's export with the right --code-location."
     }
+    precondition {
+      condition     = alltrue([for s in values(local.schedules) : contains(keys(var.code_locations), coalesce(s.code_location, "-"))])
+      error_message = "Every schedules entry needs a code_location that is a key of code_locations (it may be omitted only when there is exactly one code location). Re-run the kit's export with the right --code-location."
+    }
   }
 }
 
