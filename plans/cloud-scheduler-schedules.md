@@ -88,14 +88,14 @@ spec sections; neither needs the other to work.
 
 - [x] Step 1's proof passes as tests in `kit/tests/` and is recorded in Notes
 - [x] `kit` unit tests pass without Google credentials
-- [ ] `tofu fmt -check -recursive`, `tofu validate` at root and in all examples, and `tofu test` pass
-- [ ] Existing examples plan with no resource address changed; a deployment using `wake_schedules` without IAP plans no change
-- [ ] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
+- [x] `tofu fmt -check -recursive`, `tofu validate` at root and in all examples, and `tofu test` pass
+- [x] Existing examples plan with no resource address changed; a deployment using `wake_schedules` without IAP plans no change
+- [x] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
 - [ ] Changing a schedule's cron in Python and re-running export then plan replaces only that schedule's job
 - [ ] Real apply: a schedule fires on time from zero, with a native tick and run in the UI
 - [ ] Real apply: the UI toggle stops the schedule at once and pauses its job; switching it back resumes both
 - [ ] Real apply behind IAP: a `wake_schedules` job gets a 200 with the access token
-- [ ] README states the cost per tick and the Dagster-upgrade rule
+- [x] README states the cost per tick and the Dagster-upgrade rule
 
 ## Risks / unknowns
 
@@ -206,4 +206,82 @@ only the location name from it, and the run worker uses the job's Python origin
 (module and working directory of the tick Job, the same image), but the UI's
 handling of such a run is unmeasured. A Cloud Scheduler call that lands before
 the cron time (clock skew) fires nothing for that time.
+
+### Steps 3 to 6: module, IAP switch, preconditions, example (2026-12-12)
+
+Built offline; nothing applied. `schedules.tf` follows `bucket_sensors.tf`.
+
+Decisions:
+
+- **Definitions module.** The tick takes `--module` from the existing
+  `code_locations[*].module_name` (what the code server already runs); no new
+  field. The tick Job's command is `python -m cloud_scheduler tick --module
+  <module_name>`; Cloud Scheduler adds `--code-location <key> --schedule <name>`
+  as container argument overrides, so the code location and schedule both
+  travel as arguments, as the spec says.
+- **Overrides are workable**, so one Job per location, not per schedule. Cloud
+  Scheduler `POST`s `run.googleapis.com/v2/.../jobs/<tick>:run` with an OAuth
+  token (`cloud-platform`) as a new `<name_prefix>-sched` account holding
+  `roles/run.jobsExecutorWithOverrides` (run.jobs.run, run.jobs.runWithOverrides,
+  run.executions.cancel) on the tick Job only. `roles/run.invoker` lacks
+  runWithOverrides; Google's "Execute jobs" page still says `run.developer`,
+  the IAM roles reference lists the narrower role.
+- **Retries.** The Admin API acknowledges once the execution exists, so Cloud
+  Scheduler's retry cannot see a failed tick. The tick Job's `max_retries = 3`
+  is the recovery (the kit's `max_tick_retries` 5 covers it); Cloud Scheduler
+  keeps `retry_count = 3` for starting the execution. This differs from the
+  spec's "Cloud Scheduler's retry is the recovery".
+- **Run launch with the default coordinator.** The tick runs as the run worker,
+  which held no Cloud Run rights; with the default run coordinator
+  `CloudRunRunLauncher` runs the run-worker Job with overrides from the tick.
+  Each run-worker account with schedules gets `roles/run.jobsExecutorWithOverrides`
+  on its own run-worker Job. Not in the spec.
+- **Pause right.** Custom role `<name_prefix>_schedule_toggle` (jobs get, list,
+  pause, resume) for the primary account, project-wide since Cloud Scheduler
+  has no per-job IAM; `schedule_pause_role = false` turns it off.
+- **Tick wake.** On-demand with the sidecar only: `DAGSTER_SCHEDULE_TICK_WAKE_URL`
+  = webserver URI + `path_prefix` + `/server_info`, `_AUTH` = `access_token`
+  behind IAP else `id_token`; the run-worker account gets `run.invoker` on the
+  service and IAP access when IAP is on.
+- **`ondemand_daemon = "none"` with a queued coordinator** cannot fail the plan:
+  the module cannot read `dagster.yaml`, and a variable restating it would be a
+  second declaration that can disagree. Instead the module sets
+  `DAGSTER_SCHEDULE_TICK_NO_DAEMON=1` on the tick Job and the tick refuses (fires
+  nothing, exits non-zero) on the queued coordinator; documented in the
+  variable and README. This differs from the spec's plan-time failure.
+- **Preconditions/validations.** Keys `^[A-Za-z0-9_]{1,400}$` (Dagster names;
+  Cloud Scheduler ids allow 500); crons non-empty, distinct, five
+  single-space-separated fields; unknown or missing `code_location` fails on
+  `google_service_account.dagster`.
+- **Wake IAP switch.** `wake.tf` uses dynamic `oidc_token`/`oauth_token`
+  blocks; without IAP the block is the same as before.
+
+Verified: `tofu fmt -check -recursive`; `tofu validate` at root and in all four
+examples; `tofu test` 49 passed at root (15 new in `tests/schedules.tftest.hcl`),
+2 in the example; `uv run pytest` in `kit/` 77 passed. Offline plans (fake
+token, `-concise`) of consolidated-starter (consolidated and on-demand),
+ondemand-no-sql with `wake_schedules` and no bucket sensors, and private-proxy
+compared before and after as JSON: identical resource sets and values before
+the example gained a schedule; after it, only the eight new schedule resources
+are added. split-production and the IAP case of ondemand-no-sql do not plan
+offline (they read the project / need `project_number`), before or after.
+
+A kit test clock bug from step 2 was fixed: the toggle-failure test stored the
+start with the real clock, so it failed after 11:00 UTC on the day it was
+written.
+
+Doubts only a real apply can settle:
+
+- Whether `roles/run.jobsExecutorWithOverrides` can be granted on a single Job
+  (the roles page does not list its lowest grantable resource).
+- Whether `CloudRunRunLauncher` needs more than run-with-overrides on the
+  run-worker Job (execution reads, `actAs` on its own account) when the tick
+  launches directly.
+- Whether Cloud Scheduler's `oauth_token.scope` accepts two space-separated
+  scopes, and whether IAP accepts that token (the open IAP doubt above).
+- The Cloud Scheduler service agent minting tokens for the new invoker account.
+- Whether the custom role's four permissions suffice for the class's list call.
+- The ~60 s per tick behind the README's cost figures.
+- Changing a cron and re-planning against real state (the validation box left
+  open): offline tests only show the job key and name derive from the cron.
 
