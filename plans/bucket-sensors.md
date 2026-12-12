@@ -35,7 +35,7 @@ Out of scope:
 
 - Other declared event sources (BigQuery through Eventarc, a generic topic).
 - Schedules mirrored to Cloud Scheduler from definitions
-  ([schedule-wakes](schedule-wakes.md)).
+  ([cloud-scheduler-schedules](cloud-scheduler-schedules.md)).
 - A reconciler that creates cloud resources outside Terraform.
 - Any change to Dagster's daemon.
 

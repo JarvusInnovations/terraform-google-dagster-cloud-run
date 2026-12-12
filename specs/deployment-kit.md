@@ -89,16 +89,35 @@ the polling fallback), and are covered by unit tests (`kit/tests/`, run with
 `uv run pytest` from `kit/`) that fake both clients and run without Google
 credentials or network.
 
-## Schedule wakes
+## Schedules on Cloud Scheduler
 
-One importable Python file, `kit/schedule_wakes.py`, holding only an export. There
-is no decorator: the consumer's schedules are plain Dagster schedules
-([`schedule_wakes`](module-interface.md#schedule-wakes-from-the-definitions-schedule_wakes)).
+One importable Python file, `kit/cloud_scheduler.py`, that the consumer copies
+into (or vendors beside) their code location, with three parts. The consumer's
+schedules stay plain Dagster schedules
+([`schedules`](module-interface.md#schedules-fired-by-cloud-scheduler-schedules)).
 
-`python -m schedule_wakes export --module <definitions module> --out
-schedule_wakes.auto.tfvars.json` loads the definitions and writes the module's
-`schedule_wakes` map as JSON, one entry per schedule, sorted, so an unchanged set
-of schedules writes an identical file. For each schedule it writes:
+**The scheduler class.** `CloudSchedulerScheduler`, named under `scheduler:` in
+`dagster.yaml` (the kit's template does so behind one switch). Because it is not
+Dagster's default class, Dagster expects no scheduler daemon. Its start, stop and
+reset record state through the base class, unchanged, and then pause or resume
+the schedule's Cloud Scheduler jobs, found by the name the module gives them. A
+failure to reach Cloud Scheduler is logged and never fails the toggle: the stored
+state is the truth and the tick process obeys it.
+
+**The tick.** `python -m cloud_scheduler tick --module <definitions module>
+--schedule <name>` is what the tick Job runs. It loads the instance and, from its
+own image, the code location; refuses to run when the instance's scheduler is not
+`CloudSchedulerScheduler`; exits zero having done nothing when the schedule is
+off; and otherwise calls Dagster's own per-schedule launch function, which writes
+the tick and submits the run. It exits non-zero when the evaluation fails, so
+Cloud Scheduler's retry is the recovery. When the instance's run coordinator is
+the queued one and a wake URL is set in its environment, it ends by requesting
+that URL so a daemon comes up to start the run.
+
+**The export.** `python -m cloud_scheduler export --module <definitions module>
+--code-location <key> --out schedules.auto.tfvars.json` loads the definitions and
+writes the module's `schedules` map as JSON, one entry per schedule, sorted, so an
+unchanged set of schedules writes an identical file. For each schedule it writes:
 
 - `crons`: the schedule's cron string, or each of them when it has several. A
   standard five-field expression passes through unchanged. The macros `@hourly`,
@@ -107,15 +126,17 @@ of schedules writes an identical file. For each schedule it writes:
   whose times come from a function rather than a cron string) fails the export,
   naming the schedule; nothing is silently skipped.
 - `time_zone`: the schedule's `execution_timezone`, or `Etc/UTC` when unset.
+- `paused`: true when the schedule's default status is stopped.
 
-It prints a warning for each schedule that fires more often than every 15
-minutes, since such a schedule keeps an `on-demand` instance up all day. Like the
-bucket sensor export it exits non-zero, leaving any previous file untouched, when
-the definitions fail to import or load, and it runs in the deploy pipeline from
-the code-server image just built, before `tofu apply`.
+Like the bucket sensor export it exits non-zero, leaving any previous file
+untouched, when the definitions fail to import or load, and it runs in the deploy
+pipeline from the code-server image just built, before `tofu apply`.
 
-It depends on `dagster` only and is covered by unit tests in `kit/tests/` that run
-without Google credentials or network.
+The class and the tick use Dagster APIs that carry no stability promise. The kit's
+tests therefore run them against a real local Dagster instance, not a fake, on the
+Dagster version the kit's lock file pins, and the README says an upgrade of Dagster
+means running those tests first. They need no Google credentials or network; the
+Cloud Scheduler client is faked.
 
 ## Validation posture
 

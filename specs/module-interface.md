@@ -85,48 +85,71 @@ keeps an idle instance up for a window (about 15 minutes, not guaranteed), so th
 daemon ticks through the cron time. `wake_schedules` is valid only in `on-demand`
 mode with the daemon sidecar; otherwise it fails at plan time.
 
-#### Schedule wakes from the definitions (`schedule_wakes`)
+#### Schedules fired by Cloud Scheduler (`schedules`)
 
-`wake_schedules` makes the consumer write every cron twice, once in Python and
-once, offset by hand, in Terraform. `schedule_wakes` removes the second copy.
+`wake_schedules` keeps the daemon in charge of schedules and only makes sure an
+instance is up. `schedules` takes the daemon out of it: Cloud Scheduler is the
+clock, a short process fires each tick, and Dagster still shows and controls the
+schedule as its own.
 
 **A schedule is declared once, in the consumer's Python, as an ordinary Dagster
 schedule.** It needs no decorator and no annotation. At deploy time the kit's
-schedule export (see `deployment-kit.md`) loads the code location's definitions
-and writes every schedule it finds to a `schedule_wakes.auto.tfvars.json` file,
-which the same `tofu apply` that moves the images then reads. Nobody writes or
-edits that file: adding a schedule to the code and deploying creates its wake,
-changing its cron changes the wake, and removing it destroys the wake.
+export (see `deployment-kit.md`) loads the code location's definitions and writes
+every schedule it finds to a `schedules.auto.tfvars.json` file, which the same
+`tofu apply` that moves the images then reads. Nobody writes or edits that file:
+adding a schedule to the code and deploying creates its Cloud Scheduler job,
+changing its cron changes the job, and removing it destroys the job.
 
-The module's input is the `schedule_wakes` variable that file fills: a map, keyed
-by the Dagster schedule's name, of `{ crons (one or more five-field cron strings),
-time_zone (default "Etc/UTC") }`. For each cron of each entry the module creates
-one Cloud Scheduler job, keyed by the schedule name and the cron so entries are
-independent, that makes the same authenticated request as a `wake_schedules` job
-with the same invoker service account.
+The module's input is the `schedules` variable that file fills: a map, keyed by
+the Dagster schedule's name, of `{ crons (one or more five-field cron strings),
+time_zone (default "Etc/UTC"), paused (default false), code_location (optional
+when there is exactly one) }`. For each code location that has schedules the
+module creates one **tick Job**: a Cloud Run Job on the code-server image, with
+the run worker's service account, environment and storage access, whose command
+is the kit's tick (see `deployment-kit.md`). For each cron of each entry it
+creates one Cloud Scheduler job, keyed by the schedule name and the cron so
+entries are independent, that runs the tick Job with the schedule's name as its
+argument, as a dedicated invoker service account that may run that Job and
+nothing else. The request goes to the Cloud Run API, so it is the same in every
+ingress posture and never meets IAP.
 
-**The wake fires at the schedule's own cron time, not before it.** The daemon,
-once up, launches the latest tick it missed with that tick's original scheduled
-time, so the run carries the right partition and tags and starts one cold start
-late. No offset is derived, which is what lets any cron be mirrored without
-cron arithmetic. A schedule therefore fires later in `on-demand` than under an
-always-on daemon by the instance's cold start, and the README says by how much
-as measured.
+What stays Dagster's own:
 
-Every schedule in the definitions gets a wake, whatever its default status,
-because the on/off toggle lives in Dagster's own storage and the export does not
-read it. Waking for a schedule that is switched off costs one idle window and
-launches nothing. A schedule that fires more often than the idle window keeps
-the instance up continuously; the export warns about each such schedule and the
-README states the cost.
+- **The tick.** The tick process calls Dagster's scheduler function for that one
+  schedule, so the tick record, the run, its tags and its scheduled time are
+  written as the daemon writes them, and a tick that already fired is not fired
+  again. Tick history and the next-tick time in the UI are unchanged.
+- **The toggle.** Switching a schedule on or off in the UI records state in
+  Dagster's storage as always. The tick process reads that state and does
+  nothing for a schedule that is off, so the switch takes effect at once. The
+  kit's scheduler class then also pauses or resumes the schedule's Cloud
+  Scheduler jobs, so a schedule that is off costs nothing; the webserver's
+  service account gets the right to pause and resume jobs, and nothing more, for
+  that purpose. `paused` in the map is only a new job's starting state (from the
+  schedule's default status); afterwards the module ignores the flag, because
+  the toggle owns it.
+- **Daemon health.** The consumer's `dagster.yaml` names the kit's scheduler
+  class. Dagster expects a scheduler daemon only for its own default class, so
+  the daemon no longer evaluates schedules and the UI reports nothing missing.
+  The tick process is then the only thing that fires a schedule.
 
-`schedule_wakes` and `wake_schedules` may be set together; `wake_schedules`
-stays for wakes that serve no Dagster schedule. `schedule_wakes` is valid only
-in `on-demand` mode with the daemon sidecar; in `split` and `consolidated` the
-daemon is always up, so the map is accepted and creates nothing
-([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)), and the
-same deploy pipeline works in every mode. With `ondemand_daemon = "none"` a
-non-empty map fails at plan time, because nothing would fire the schedule.
+`schedules` behaves the same in every mode
+([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)): the tick
+process loads the code location from its own image and talks to storage, never to
+the code server or the webserver. In `on-demand` it means a schedule fires on time
+from zero with no instance started, and with `ondemand_daemon = "none"` schedules
+work at all. One exception: a deployment on the queued run coordinator needs a
+daemon to start the run the tick enqueues. There, in `on-demand` with the daemon
+sidecar, the tick process finishes by waking the instance with the same request a
+`wake_schedules` job makes; with `ondemand_daemon = "none"` and a queued
+coordinator, a non-empty `schedules` fails at plan time.
+
+A non-empty `schedules` with a `dagster.yaml` that still names the default
+scheduler would fire every tick twice, once by the daemon and once by the tick
+process, deduplicated only by a race. The tick process refuses to run unless the
+instance's scheduler is the kit's class, and fails loudly naming the setting.
+
+`wake_schedules` stays, for wakes that serve no Dagster schedule.
 
 #### Wakes behind IAP
 
@@ -135,7 +158,7 @@ IAP accepts a service account's OIDC token only when its audience is an OAuth
 client ID; with Google's managed IAP client there is none to use. A service
 account passes instead with an OAuth 2.0 **access token** carrying the `openid`
 and `userinfo.email` scopes. So with `iap_allowed_domain` set, every Cloud
-Scheduler wake (`wake_schedules` and `schedule_wakes`) sends that access token
+Scheduler wake (`wake_schedules`), and the wake a tick process makes, sends that access token
 in place of the OIDC token. The job's address does not change; an existing
 deployment sees an in-place update of its token block
 ([state addresses are the compatibility surface](principles.md#state-addresses-are-the-compatibility-surface)).
