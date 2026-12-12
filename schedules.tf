@@ -321,7 +321,7 @@ resource "google_project_iam_custom_role" "schedule_toggle" {
     "cloudscheduler.jobs.get",
     "cloudscheduler.jobs.list",
     "cloudscheduler.jobs.pause",
-    "cloudscheduler.jobs.resume",
+    "cloudscheduler.jobs.enable",
   ]
 }
 

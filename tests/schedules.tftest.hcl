@@ -120,7 +120,7 @@ run "ondemand_creates_tick_job_scheduler_job_and_rights" {
   assert {
     condition = (
       google_project_iam_custom_role.schedule_toggle[0].role_id == "dagster_schedule_toggle" &&
-      google_project_iam_custom_role.schedule_toggle[0].permissions == toset(["cloudscheduler.jobs.get", "cloudscheduler.jobs.list", "cloudscheduler.jobs.pause", "cloudscheduler.jobs.resume"]) &&
+      google_project_iam_custom_role.schedule_toggle[0].permissions == toset(["cloudscheduler.jobs.get", "cloudscheduler.jobs.list", "cloudscheduler.jobs.pause", "cloudscheduler.jobs.enable"]) &&
       google_project_iam_member.schedule_toggle[0].role == "projects/example-project/roles/dagster_schedule_toggle" &&
       google_project_iam_member.schedule_toggle[0].member == "serviceAccount:sa@example-project.iam.gserviceaccount.com"
     )
