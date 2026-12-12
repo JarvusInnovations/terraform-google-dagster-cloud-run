@@ -57,7 +57,17 @@ def flaky(context):
     return dg.RunRequest()
 
 
+@dg.schedule(
+    name="skipping",
+    cron_schedule="15 * * * *",
+    job=noop_job,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
+)
+def skipping(context):
+    return dg.SkipReason("nothing to do this time")
+
+
 defs = dg.Definitions(
     jobs=[noop_job],
-    schedules=[hourly, nightly, first_or_monday, every_minute, flaky],
+    schedules=[hourly, nightly, first_or_monday, every_minute, flaky, skipping],
 )

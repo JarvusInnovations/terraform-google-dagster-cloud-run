@@ -242,7 +242,8 @@ Decisions:
 - **Tick wake.** On-demand with the sidecar only: `DAGSTER_SCHEDULE_TICK_WAKE_URL`
   = webserver URI + `path_prefix` + `/server_info`, `_AUTH` = `access_token`
   behind IAP else `id_token`; the run-worker account gets `run.invoker` on the
-  service and IAP access when IAP is on.
+  service and IAP access when IAP is on. The tick requests it only when a run
+  waits for a daemon (see below).
 - **`ondemand_daemon = "none"` with a queued coordinator** cannot fail the plan:
   the module cannot read `dagster.yaml`, and a variable restating it would be a
   second declaration that can disagree. Instead the module sets
@@ -285,3 +286,16 @@ Doubts only a real apply can settle:
 - Changing a cron and re-planning against real state (the validation box left
   open): offline tests only show the job key and name derive from the cron.
 
+### Wake only when a run is waiting (2026-12-12)
+
+Wiring an adopting deployment showed the tick woke the instance on every call
+where the schedule was on, including ticks that evaluated to a skip and
+retries of a cron time that had already fired. The tick now wakes only when it
+submitted a run, or when a run of this schedule is still `QUEUED`, found with
+`RunsFilter(statuses=[QUEUED], tags={dagster/schedule_name, dagster/code_location})`
+and `limit=1` (the tick writes both tags on every run it submits). The second
+case covers a retry after a failed wake: the retry submits nothing but must
+still bring a daemon up. Tests: a skipping schedule does not wake, a firing one
+wakes once, a deduplicated retry with the run still queued wakes, and one whose
+run the daemon already started does not, nor does another schedule's queued
+run count. `uv run pytest` in `kit/`: 81 passed.

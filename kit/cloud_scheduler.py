@@ -42,7 +42,11 @@ once. It exits non-zero when the evaluation or the run submission fails, so
 Cloud Scheduler retries; the class's ``max_tick_retries`` (default 5) is how
 many such retries Dagster re-evaluates a failed tick for. With the queued run
 coordinator and ``DAGSTER_SCHEDULE_TICK_WAKE_URL`` set, it finally requests
-that URL so an instance (and its daemon) comes up to start the queued run;
+that URL so an instance (and its daemon) comes up to start the queued run, but
+only when a run is waiting: one it just submitted, or one of this schedule's
+runs (by Dagster's ``dagster/schedule_name`` and ``dagster/code_location``
+tags) still QUEUED, as after a retry whose first attempt queued the run and
+then failed at the wake. A tick that skipped or had already fired wakes nothing;
 ``DAGSTER_SCHEDULE_TICK_WAKE_AUTH`` = ``access_token`` or ``id_token`` adds a
 Google token to that request. With ``DAGSTER_SCHEDULE_TICK_NO_DAEMON`` set (the
 module sets it when the deployment runs no daemon) and the queued run
@@ -435,6 +439,22 @@ def _uses_queued_coordinator(instance: DagsterInstance) -> bool:
     return isinstance(instance.run_coordinator, QueuedRunCoordinator)
 
 
+def _queued_run_ids(instance: DagsterInstance, code_location: str, schedule_name: str) -> list[str]:
+    """Runs this schedule launched that are still waiting in the queue for a daemon."""
+    from dagster._core.storage.dagster_run import DagsterRunStatus, RunsFilter
+    from dagster._core.storage.tags import CODE_LOCATION_TAG, SCHEDULE_NAME_TAG
+
+    return list(
+        instance.get_run_ids(
+            RunsFilter(
+                statuses=[DagsterRunStatus.QUEUED],
+                tags={SCHEDULE_NAME_TAG: schedule_name, CODE_LOCATION_TAG: code_location},
+            ),
+            limit=1,
+        )
+    )
+
+
 def tick(
     module_name: str,
     code_location: str,
@@ -460,15 +480,22 @@ def tick(
             f"schedule {schedule_name!r} failed: " + "; ".join(_describe(e) for e in result.errors)
         )
     url = os.environ.get(WAKE_URL_ENV)
-    if result.fired and url and _uses_queued_coordinator(instance):
-        try:
-            status = wake(url, os.environ.get(WAKE_AUTH_ENV) or None)
-        except TickError:
-            raise
-        except Exception as exc:
-            raise TickError(f"the run is queued but the wake request failed: {exc!r}") from exc
-        log.info("woke %s: HTTP %s", url, status)
-        result.woke = True
+    if not (result.fired and url and _uses_queued_coordinator(instance)):
+        return result
+    # Wake only when a run waits for a daemon: one this call submitted, or one
+    # an earlier attempt queued (a retry after a failed wake is deduplicated
+    # and submits nothing). A skipped or already-fired tick wakes nothing.
+    if not result.run_ids and not _queued_run_ids(instance, code_location, schedule_name):
+        log.info("schedule %s: no run is waiting in the queue; not waking", schedule_name)
+        return result
+    try:
+        status = wake(url, os.environ.get(WAKE_AUTH_ENV) or None)
+    except TickError:
+        raise
+    except Exception as exc:
+        raise TickError(f"the run is queued but the wake request failed: {exc!r}") from exc
+    log.info("woke %s: HTTP %s", url, status)
+    result.woke = True
     return result
 
 

@@ -447,6 +447,79 @@ def test_failed_wake_fails_the_tick(make_instance, monkeypatch):
     assert len(runs(instance, "nightly")) == 1  # the run is queued all the same
 
 
+def queued_with_wake_url(make_instance, monkeypatch):
+    instance = make_instance(OUR_SCHEDULER + QUEUED)
+    monkeypatch.setenv(cloud_scheduler.WAKE_URL_ENV, URL)
+    return instance
+
+
+def test_skipped_tick_does_not_wake(make_instance, wake_requests, monkeypatch):
+    instance = queued_with_wake_url(make_instance, monkeypatch)
+
+    result = cloud_scheduler.tick(MODULE, LOCATION, "skipping", instance, at(2026, 12, 12, 10, 15, 3))
+
+    assert result.fired and result.run_ids == [] and not result.woke
+    [tick] = ticks(instance, "skipping")
+    assert tick.status == TickStatus.SKIPPED
+    assert runs(instance, "skipping") == [] and wake_requests == []
+
+
+def test_firing_tick_wakes_once(make_instance, wake_requests, monkeypatch):
+    instance = queued_with_wake_url(make_instance, monkeypatch)
+
+    result = cloud_scheduler.tick(MODULE, LOCATION, "nightly", instance, at(2026, 12, 12, 7, 0, 3))
+
+    assert len(result.run_ids) == 1 and result.woke
+    assert len(wake_requests) == 1
+
+
+def test_retry_after_a_failed_wake_wakes_for_the_still_queued_run(make_instance, wake_requests, monkeypatch):
+    instance = queued_with_wake_url(make_instance, monkeypatch)
+
+    def refuse(request, timeout):
+        raise OSError("connection refused")
+
+    with monkeypatch.context() as m:
+        m.setattr(cloud_scheduler, "_urlopen", refuse)
+        with pytest.raises(cloud_scheduler.TickError, match="wake request failed"):
+            cloud_scheduler.tick(MODULE, LOCATION, "nightly", instance, at(2026, 12, 12, 7, 0, 3))
+    [run] = runs(instance, "nightly")
+    assert run.status == DagsterRunStatus.QUEUED
+
+    # The tick Job's retry: the cron time already fired, so nothing is submitted,
+    # but the run the first attempt queued still waits for a daemon.
+    retry = cloud_scheduler.tick(MODULE, LOCATION, "nightly", instance, at(2026, 12, 12, 7, 1, 10))
+
+    assert retry.fired and retry.run_ids == [] and retry.woke
+    assert len(wake_requests) == 1
+    assert [r.run_id for r in runs(instance, "nightly")] == [run.run_id]
+    assert len(ticks(instance, "nightly")) == 1
+
+
+def test_retry_with_no_queued_run_does_not_wake(make_instance, wake_requests, monkeypatch):
+    from dagster._core.events import DagsterEvent, DagsterEventType
+
+    instance = queued_with_wake_url(make_instance, monkeypatch)
+    first = cloud_scheduler.tick(MODULE, LOCATION, "nightly", instance, at(2026, 12, 12, 7, 0, 3))
+    assert first.woke and len(wake_requests) == 1
+    # The daemon dequeued and started it.
+    [run] = runs(instance, "nightly")
+    instance.report_dagster_event(
+        DagsterEvent(DagsterEventType.RUN_START.value, job_name=run.job_name), run_id=run.run_id
+    )
+    assert instance.get_run_by_id(run.run_id).status == DagsterRunStatus.STARTED
+    # Another schedule's queued run is not this schedule's to wake for.
+    with freeze_time(at(2026, 12, 12, 6, 30)):
+        instance.start_schedule(remote_schedule(instance, "hourly"))
+    cloud_scheduler.tick(MODULE, LOCATION, "hourly", instance, at(2026, 12, 12, 7, 0, 4))
+    assert len(wake_requests) == 2 and runs(instance, "hourly")[0].status == DagsterRunStatus.QUEUED
+
+    retry = cloud_scheduler.tick(MODULE, LOCATION, "nightly", instance, at(2026, 12, 12, 7, 1, 10))
+
+    assert retry.fired and retry.run_ids == [] and not retry.woke
+    assert len(wake_requests) == 2
+
+
 def test_no_daemon_with_queued_coordinator_fires_nothing(make_instance, monkeypatch):
     monkeypatch.setenv(cloud_scheduler.NO_DAEMON_ENV, "1")
     queued = make_instance(OUR_SCHEDULER + QUEUED)
@@ -719,7 +792,7 @@ def test_export_runs_as_a_module(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     schedules = json.loads(out.read_text())["schedules"]
-    assert sorted(schedules) == ["every_minute", "first_or_monday", "flaky", "hourly", "nightly"]
+    assert sorted(schedules) == ["every_minute", "first_or_monday", "flaky", "hourly", "nightly", "skipping"]
     assert schedules["nightly"] == {
         "code_location": LOCATION,
         "crons": ["0 2 * * *"],

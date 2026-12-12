@@ -279,7 +279,7 @@ Measure yours in the tick Job's execution history.
 | A daily schedule (30 ticks a month) | about $0.04 a month, plus its Cloud Scheduler job |
 | An hourly schedule (730 ticks a month) | about $0.88 a month, plus its Cloud Scheduler job |
 | A run the tick launches | the run worker's own cost, unchanged |
-| The instance | nothing: a tick never starts it, except the wake on the queued coordinator in `on-demand` (one wake, about $0.022, see below) |
+| The instance | nothing: a tick never starts it, except the wake on the queued coordinator in `on-demand` when the tick queued a run (one wake, about $0.022, see below); a tick that skips wakes nothing |
 
 ### Bucket sensors
 
