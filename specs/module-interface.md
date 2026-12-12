@@ -110,7 +110,9 @@ is the kit's tick (see `deployment-kit.md`). For each cron of each entry it
 creates one Cloud Scheduler job, keyed by the schedule name and the cron so
 entries are independent, that runs the tick Job with the code location's key and
 the schedule's name as its arguments, as a dedicated invoker service account that may run that Job and
-nothing else. The request goes to the Cloud Run API, so it is the same in every
+nothing else. Because the tick process launches runs itself under the default
+run coordinator, the run worker's service account may also start its own
+run-worker Job. The request goes to the Cloud Run API, so it is the same in every
 ingress posture and never meets IAP.
 
 What stays Dagster's own:
@@ -142,7 +144,9 @@ work at all. One exception: a deployment on the queued run coordinator needs a
 daemon to start the run the tick enqueues. There, in `on-demand` with the daemon
 sidecar, the tick process finishes by waking the instance with the same request a
 `wake_schedules` job makes; with `ondemand_daemon = "none"` and a queued
-coordinator, a non-empty `schedules` fails at plan time.
+coordinator nothing could start the run, and the module cannot see which
+coordinator `dagster.yaml` names, so it tells the tick process there is no
+daemon and the tick refuses to fire, failing loudly and naming the setting.
 
 A non-empty `schedules` with a `dagster.yaml` that still names the default
 scheduler would fire every tick twice, once by the daemon and once by the tick

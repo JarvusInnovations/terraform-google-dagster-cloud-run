@@ -111,8 +111,9 @@ under the location's name, so the tick must use the name the webserver uses. It 
 own image, the code location; refuses to run when the instance's scheduler is not
 `CloudSchedulerScheduler`; exits zero having done nothing when the schedule is
 off; and otherwise calls Dagster's own per-schedule launch function, which writes
-the tick and submits the run. It exits non-zero when the evaluation fails, so
-Cloud Scheduler's retry is the recovery; the class sets Dagster's tick retry
+the tick and submits the run. It exits non-zero when the evaluation fails, and
+the tick Job's own task retries are the recovery (Cloud Scheduler only starts
+the Job and never sees how the tick ended); the class sets Dagster's tick retry
 count above its default of zero (5 unless configured), since with zero a retry
 would not evaluate the failed tick again. A schedule that is on by default and
 has never been toggled has no stored state yet; the tick creates that state
