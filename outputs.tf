@@ -84,3 +84,23 @@ output "bucket_sensor_subscriptions" {
   description = "Map of bucket sensor names to the pull subscription paths their sensors read (also injected as DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_NAME>)"
   value       = { for k, v in google_pubsub_subscription.bucket_sensor : k => v.id }
 }
+
+# Schedule outputs
+output "schedule_tick_job_names" {
+  description = "Map of code location names to the Cloud Run Job that fires their schedules (var.schedules)"
+  value       = { for k, v in google_cloud_run_v2_job.schedule_tick : k => v.name }
+}
+
+output "schedule_scheduler_job_names" {
+  description = "Map of schedule names to the names of their Cloud Scheduler jobs, one per cron"
+  value = {
+    for k in keys(var.schedules) : k => sort([
+      for jk, j in google_cloud_scheduler_job.schedule : j.name if local.schedule_jobs[jk].schedule == k
+    ])
+  }
+}
+
+output "schedule_invoker_service_account_email" {
+  description = "Email of the service account Cloud Scheduler runs the tick Jobs as, or null without schedules"
+  value       = one(google_service_account.schedule_invoker[*].email)
+}

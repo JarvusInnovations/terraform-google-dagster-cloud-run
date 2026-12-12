@@ -7,8 +7,8 @@
 #
 # The module creates a private state bucket and hands its name to every
 # container and run worker as DAGSTER_STATE_BUCKET (and DAGSTER_STATE_PREFIX).
-# Optional wake_schedules let schedules fire without anyone opening the UI, and
-# a bucket sensor (my_pipeline/definitions.py) starts a run when a file lands.
+# A schedule (my_pipeline/definitions.py) fires from Cloud Scheduler with the
+# instance at zero, and a bucket sensor starts a run when a file lands.
 
 terraform {
   required_version = ">= 1.6.0"
@@ -64,6 +64,11 @@ module "dagster" {
   # definitions into bucket_sensors.auto.tfvars.json (see README.md).
   bucket_sensors = var.bucket_sensors
 
+  # Generated: `python -m cloud_scheduler export` writes these from the
+  # definitions into schedules.auto.tfvars.json (see README.md). The images'
+  # dagster.yaml must name the kit's CloudSchedulerScheduler.
+  schedules = var.schedules
+
   webserver_image = var.webserver_image
   daemon_image    = var.daemon_image
   code_locations  = var.code_locations
@@ -84,6 +89,10 @@ output "state_bucket_name" {
 
 output "bucket_sensor_subscriptions" {
   value = module.dagster.bucket_sensor_subscriptions
+}
+
+output "schedule_scheduler_job_names" {
+  value = module.dagster.schedule_scheduler_job_names
 }
 
 output "run_worker_job_names" {

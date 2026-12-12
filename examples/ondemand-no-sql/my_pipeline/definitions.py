@@ -1,9 +1,13 @@
-"""Example code location with one bucket sensor.
+"""Example code location with one bucket sensor and one schedule.
 
 A file landing under ``incoming/`` in the landing bucket starts one run of
 ``ingest_file`` for that object, with nobody opening the UI. The sensor is
 declared here and nowhere else: ``python -m bucket_sensor export`` turns it
 into ``bucket_sensors.auto.tfvars.json`` for ``tofu apply`` (see README.md).
+
+``nightly_report`` is an ordinary Dagster schedule. ``python -m cloud_scheduler
+export`` turns it into ``schedules.auto.tfvars.json``, and Cloud Scheduler fires
+it at 6:00 New York time with the instance at zero.
 
 ``bucket_sensor`` is ``kit/bucket_sensor.py``, copied to the build context root
 beside this package.
@@ -47,4 +51,23 @@ def landing_files(context: dg.SensorEvaluationContext, event: BucketEvent):
     )
 
 
-defs = dg.Definitions(jobs=[ingest_file], sensors=[landing_files])
+@dg.op
+def summarize(context: dg.OpExecutionContext) -> None:
+    context.log.info("nightly report")
+
+
+@dg.job
+def report():
+    summarize()
+
+
+nightly_report = dg.ScheduleDefinition(
+    name="nightly_report",
+    job=report,
+    cron_schedule="0 6 * * *",
+    execution_timezone="America/New_York",
+    default_status=dg.DefaultScheduleStatus.RUNNING,
+)
+
+
+defs = dg.Definitions(jobs=[ingest_file, report], sensors=[landing_files], schedules=[nightly_report])

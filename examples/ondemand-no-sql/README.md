@@ -39,19 +39,28 @@ The module only supplies infrastructure; the storage backend is yours:
 
 ## Schedules
 
-The daemon only runs while the instance is up. To fire a schedule unattended,
-add a wake cron a few minutes ahead of it:
+[`my_pipeline/definitions.py`](my_pipeline/definitions.py) declares one
+ordinary Dagster schedule, `nightly_report`, at 6:00 New York time and on by
+default. [`schedules.auto.tfvars.json`](schedules.auto.tfvars.json) is what the
+kit's export writes from it, and `main.tf` passes it to the module as
+`schedules`. Never edit that file; re-run the export.
+
+From it the module creates a tick Job (`dagster-tick-pipeline`) and one Cloud
+Scheduler job that runs it at the cron time, so the schedule fires with the
+instance at zero and nobody opening the UI. Because this example keeps the
+queued run coordinator and the daemon sidecar, the tick ends by waking the
+instance so the daemon starts the run. The UI toggle switches the schedule off
+at once and pauses its Cloud Scheduler job. See the root README's
+["Schedules on Cloud Scheduler"](../../README.md#schedules-on-cloud-scheduler)
+for the rights it grants and the cost. Enable
+`cloudscheduler.googleapis.com` first.
+
+`wake_schedules` is still there for wakes that serve no Dagster schedule:
 
 ```hcl
-wake_schedules = ["55 5 * * *"] # for a schedule at 6:00
+wake_schedules = ["55 5 * * *"]
 wake_time_zone = "America/New_York"
 ```
-
-Each entry is a Cloud Scheduler job that sends an authenticated `GET` to the
-webserver's `/server_info` as a dedicated invoker service account. Cloud Run
-keeps the instance up for an idle window afterward (about 15 minutes, not
-guaranteed), and the daemon fires the schedule during it. Enable
-`cloudscheduler.googleapis.com` on the project first.
 
 ## Bucket sensor
 
@@ -74,24 +83,32 @@ cost. Enable `pubsub.googleapis.com` first.
 
 Image build and `tofu apply` follow
 [`consolidated-starter`](../consolidated-starter/README.md); skip its Cloud
-SQL steps and the `sqladmin.googleapis.com` API. Two additions:
+SQL steps and the `sqladmin.googleapis.com` API. Three additions:
 
-1. Copy [`kit/bucket_sensor.py`](../../kit/bucket_sensor.py) to your build
-   context root, beside `my_pipeline/`, and add `google-cloud-pubsub` to your
-   project's dependencies (`uv add google-cloud-pubsub`).
-2. After building the code-server image and before `tofu apply`, export the
-   bucket sensors from that image into this directory:
+1. Copy [`kit/bucket_sensor.py`](../../kit/bucket_sensor.py) and
+   [`kit/cloud_scheduler.py`](../../kit/cloud_scheduler.py) to your build
+   context root, beside `my_pipeline/`, and add their dependencies
+   (`uv add google-cloud-pubsub google-cloud-scheduler`).
+2. In your `deploy/dagster.yaml`, uncomment the `scheduler:` block of
+   [`kit/dagster.yaml.tmpl`](../../kit/dagster.yaml.tmpl) (the switch), so the
+   tick Job fires schedules and Dagster expects no scheduler daemon.
+3. After building the code-server image and before `tofu apply`, export the
+   bucket sensors and the schedules from that image into this directory:
 
    ```sh
    docker run --rm -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
      python -m bucket_sensor export --module my_pipeline.definitions \
      --code-location pipeline --out /out/bucket_sensors.auto.tfvars.json
+   docker run --rm -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
+     python -m cloud_scheduler export --module my_pipeline.definitions \
+     --code-location pipeline --out /out/schedules.auto.tfvars.json
    tofu apply -var project_id=... -var webserver_image=... -var daemon_image=...
    ```
 
-   `--code-location` is the `code_locations` key (`pipeline` here). The
+   `--code-location` is the `code_locations` key (`pipeline` here). Each
    export exits non-zero, leaving the previous file in place, when the
-   definitions do not import or two sensors share a name.
+   definitions do not import, two sensors or schedules share a name, or a
+   schedule's cron cannot run on Cloud Scheduler.
 
 Reach the UI the same way (`gcloud run services proxy dagster
 --region=<region>`). To try it, copy a file to

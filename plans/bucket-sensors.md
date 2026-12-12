@@ -34,8 +34,8 @@ In scope:
 Out of scope:
 
 - Other declared event sources (BigQuery through Eventarc, a generic topic).
-- Schedules mirrored to Cloud Scheduler from definitions. The export is built so
-  the same command can later emit `wake_schedules` too.
+- Schedules mirrored to Cloud Scheduler from definitions
+  ([cloud-scheduler-schedules](cloud-scheduler-schedules.md)).
 - A reconciler that creates cloud resources outside Terraform.
 - Any change to Dagster's daemon.
 

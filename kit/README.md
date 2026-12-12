@@ -32,6 +32,16 @@ runs".
   [`examples/ondemand-no-sql`](../examples/ondemand-no-sql/README.md).
   Its tests run with `uv run pytest` from this directory, with the Google
   clients faked: no credentials, no network.
+- [`cloud_scheduler.py`](cloud_scheduler.py) — Dagster schedules fired by
+  Cloud Scheduler with no daemon: the `CloudSchedulerScheduler` class (the
+  commented `scheduler:` block in `dagster.yaml.tmpl` is its switch), the tick
+  the module's tick Job runs, and `python -m cloud_scheduler export`, which
+  writes the module's `schedules` map as `schedules.auto.tfvars.json`. Copy it
+  beside your package; it needs `dagster` and `google-cloud-scheduler`. See the
+  root README's ["Schedules on Cloud Scheduler"](../README.md#schedules-on-cloud-scheduler).
+  It uses Dagster APIs with no stability promise: **before upgrading Dagster,
+  run this kit's tests (`uv run pytest`) on the new version.** They run a real
+  local Dagster instance, with no credentials and no network.
 
 ## How this relates to the module: the workspace coupling rule
 

@@ -1,6 +1,6 @@
 # Offline test (mocked providers, no credentials): the example plans with the
-# bucket_sensors.auto.tfvars.json its definitions export (kit/tests checks the
-# file is what the export writes).
+# bucket_sensors.auto.tfvars.json and schedules.auto.tfvars.json its definitions
+# export (kit/tests checks each file is what the export writes).
 
 mock_provider "google" {
   mock_resource "google_service_account" {
@@ -39,5 +39,20 @@ run "plans_with_the_exported_bucket_sensor" {
       keys(module.dagster.bucket_sensor_subscriptions) == ["landing_files"]
     )
     error_message = "The example plans one bucket sensor, landing_files, from the generated file."
+  }
+}
+
+run "plans_with_the_exported_schedule" {
+  command = plan
+
+  assert {
+    condition = (
+      keys(var.schedules) == ["nightly_report"] &&
+      module.dagster.schedule_tick_job_names == { pipeline = "dagster-tick-pipeline" } &&
+      jsonencode(module.dagster.schedule_scheduler_job_names) == jsonencode({
+        nightly_report = ["dagster-schedule-nightly_report-${substr(sha1("0 6 * * *"), 0, 8)}"]
+      })
+    )
+    error_message = "The example plans one schedule, nightly_report, from the generated file: a tick Job and one Cloud Scheduler job."
   }
 }

@@ -152,21 +152,134 @@ wake_time_zone  = "America/New_York"
 ```
 
 Each cron string becomes a Cloud Scheduler HTTP job that sends a `GET` to the
-webserver's `/server_info` (under `path_prefix`) with an OIDC token for a
-dedicated invoker service account (`wake_service_account_email` output). That
-account holds only `roles/run.invoker` on the service, plus
-`roles/iap.httpsResourceAccessor` when IAP is on, so waking works with every
-ingress posture. Offsets are yours: the module does not read your Dagster
+webserver's `/server_info` (under `path_prefix`) as a dedicated invoker
+service account (`wake_service_account_email` output). That account holds only
+`roles/run.invoker` on the service, plus `roles/iap.httpsResourceAccessor`
+when IAP is on. Without IAP the job sends an OIDC token. With
+`iap_allowed_domain` set it sends an OAuth access token with the `openid` and
+`userinfo.email` scopes instead, because IAP accepts a service account's OIDC
+token only when its audience is an OAuth client ID, which Google's managed
+IAP client does not provide. Offsets are yours: the module does not read your Dagster
 schedules. Enable `cloudscheduler.googleapis.com` first, and note that the
 identity running `tofu apply` needs `iam.serviceAccounts.actAs` on the
 invoker account. `wake_schedules` fails at plan time outside `on-demand` or
 with the daemon off.
+
+To fire Dagster schedules with no instance up at all, use `schedules`
+(below) instead; `wake_schedules` stays for wakes that serve no Dagster
+schedule.
 
 An idle daemon polls its storage continuously (the run queue, schedule and
 sensor ticks). With request-priced storage such as object storage, an
 instance that never scales to zero turns that polling into a steady bill, so
 run object-storage instances `on-demand` and let them scale to zero between
 wakes.
+
+### Schedules on Cloud Scheduler
+
+A Dagster schedule can fire from Cloud Scheduler with no daemon and, in
+`on-demand`, with the instance at zero. It stays an ordinary Dagster schedule:
+the tick and the run are written as the daemon writes them, the UI shows its
+history and next tick, and the UI toggle switches it on and off. It works the
+same in every mode.
+
+**Declare it once, in Python**, as any Dagster schedule. **Export it at deploy
+time** from the code-server image you just built, with the kit's
+[`kit/cloud_scheduler.py`](kit/cloud_scheduler.py) copied to your build
+context root:
+
+```sh
+docker run --rm -v "$PWD:/out" -w /opt/dagster <code-server-image> \
+  python -m cloud_scheduler export --module my_pipeline.definitions \
+  --code-location pipeline --out /out/schedules.auto.tfvars.json
+tofu apply ...
+```
+
+and pass it through your root module (`schedules = var.schedules`), as
+[`examples/ondemand-no-sql`](examples/ondemand-no-sql/) does. The file is
+generated, like `bucket_sensors.auto.tfvars.json`: never edit it. Adding a
+schedule and deploying creates its jobs, changing its cron replaces only that
+cron's job, removing it destroys them. Macros such as `@daily` are written out
+as five fields; a cron Cloud Scheduler cannot run fails the export.
+
+**Turn on the switch in `dagster.yaml`**: uncomment the `scheduler:` block of
+[`kit/dagster.yaml.tmpl`](kit/dagster.yaml.tmpl) (the kit's
+`CloudSchedulerScheduler`, with your `name_prefix`). Dagster then expects no
+scheduler daemon. Without it the tick refuses to run, because the daemon would
+fire every tick a second time.
+
+**What the module creates.** Per code location with schedules, a **tick Job**
+`<name_prefix>-tick-<location>`: a Cloud Run Job on the code-server image,
+running as that location's run-worker service account with the run worker's
+environment and storage access, whose command is
+`python -m cloud_scheduler tick --module <module_name>`. Per cron of each
+schedule, keyed by name and cron, a Cloud Scheduler job
+`<name_prefix>-schedule-<schedule>-<8 hex of sha1(cron)>` that `POST`s the
+Cloud Run Admin API's `jobs/<tick Job>:run` with
+`--code-location <location> --schedule <name>` as argument overrides. Since
+the call goes to a Google API, it is the same in every ingress posture and
+never meets IAP. The tick loads the definitions from its own image, fires
+that one schedule through Dagster's own per-schedule function, and exits. A
+schedule's `paused` sets only a new job's state (from its default status);
+afterwards the UI toggle owns it.
+
+**Rights**, each as narrow as IAM allows:
+
+- A dedicated invoker account (`schedule_invoker_service_account_email`) holds
+  `roles/run.jobsExecutorWithOverrides` on the tick Jobs only. Plain
+  `roles/run.invoker` cannot pass argument overrides
+  (`run.jobs.runWithOverrides`); this role adds only that and cancelling an
+  execution.
+- The primary service account (the webserver's) gets a custom project role,
+  `<name_prefix>_schedule_toggle`, with only `cloudscheduler.jobs.get`,
+  `list`, `pause` and `resume`, so the UI toggle also pauses a stopped
+  schedule's jobs. Cloud Scheduler has no per-job IAM, so this is
+  project-wide. Creating it needs `iam.roles.create`; where that is not
+  allowed, set `schedule_pause_role = false`: the toggle still works, since the
+  tick reads it, but a stopped schedule's jobs keep starting ticks that do
+  nothing.
+- Each run-worker account with schedules gets
+  `roles/run.jobsExecutorWithOverrides` on its own run-worker Job, so that
+  with Dagster's default run coordinator the tick can launch the run itself.
+- In `on-demand` with the daemon sidecar, the run-worker account may invoke
+  the webserver (and pass IAP when it is on): with the queued run coordinator
+  the tick ends by waking the instance (an ID token, or an access token behind
+  IAP) so its daemon starts the queued run.
+
+With `ondemand_daemon = "none"`, `dagster.yaml` must use Dagster's default run
+coordinator: nothing would start a queued run. The module cannot read
+`dagster.yaml` to fail the plan, so it tells the tick Job, and the tick
+refuses to fire on the queued coordinator, failing every execution loudly.
+
+**Retries.** The Admin API answers as soon as the execution is created, so
+Cloud Scheduler's retries (3) only cover starting it. A tick that fails is
+retried by the Job (3 task retries); the kit's `max_tick_retries` (default 5)
+lets Dagster re-evaluate the failed tick on each. A tick missed past the
+schedule's next cron time is gone: Dagster fires only the latest missed time.
+
+**Upgrading Dagster.** The scheduler class and the tick use Dagster APIs with
+no stability promise. Before upgrading Dagster, run the kit's tests on the new
+version (`uv run pytest` in `kit/`); they run a real local Dagster instance.
+
+Before the first apply: enable `cloudscheduler.googleapis.com`; the identity
+running `tofu apply` needs `iam.serviceAccounts.actAs` on the invoker account
+and, unless `schedule_pause_role = false`, `iam.roles.create`.
+
+**Cost per tick** (estimates: us-central1, Cloud Run jobs at $0.000018 per
+vCPU-second and $0.000002 per GiB-second as above, before any free tier;
+Cloud Scheduler assumed at $0.10 per job a month with 3 free per billing
+account, not re-read for this release). Assumed: the default tick size
+(`schedule_tick_resources`, 1 vCPU / 1 GiB) and about 60 billed seconds per
+tick (container start, importing Dagster and the definitions, the tick).
+Measure yours in the tick Job's execution history.
+
+| What | Estimate |
+| --- | --- |
+| One tick | about $0.0012 (60 s × ($0.000018 + $0.000002)) |
+| A daily schedule (30 ticks a month) | about $0.04 a month, plus its Cloud Scheduler job |
+| An hourly schedule (730 ticks a month) | about $0.88 a month, plus its Cloud Scheduler job |
+| A run the tick launches | the run worker's own cost, unchanged |
+| The instance | nothing: a tick never starts it, except the wake on the queued coordinator in `on-demand` when the tick queued a run (one wake, about $0.022, see below); a tick that skips wakes nothing |
 
 ### Bucket sensors
 

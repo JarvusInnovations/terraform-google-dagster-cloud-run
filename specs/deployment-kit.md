@@ -89,6 +89,70 @@ the polling fallback), and are covered by unit tests (`kit/tests/`, run with
 `uv run pytest` from `kit/`) that fake both clients and run without Google
 credentials or network.
 
+## Schedules on Cloud Scheduler
+
+One importable Python file, `kit/cloud_scheduler.py`, that the consumer copies
+into (or vendors beside) their code location, with three parts. The consumer's
+schedules stay plain Dagster schedules
+([`schedules`](module-interface.md#schedules-fired-by-cloud-scheduler-schedules)).
+
+**The scheduler class.** `CloudSchedulerScheduler`, named under `scheduler:` in
+`dagster.yaml` (the kit's template does so behind one switch). Because it is not
+Dagster's default class, Dagster expects no scheduler daemon. Its start, stop and
+reset record state through the base class, unchanged, and then pause or resume
+the schedule's Cloud Scheduler jobs, found by the name the module gives them. A
+failure to reach Cloud Scheduler is logged and never fails the toggle: the stored
+state is the truth and the tick process obeys it.
+
+**The tick.** `python -m cloud_scheduler tick --module <definitions module>
+--code-location <key> --schedule <name>` is what the tick Job runs. The code
+location key is required because Dagster files tick history and schedule state
+under the location's name, so the tick must use the name the webserver uses. It loads the instance and, from its
+own image, the code location; refuses to run when the instance's scheduler is not
+`CloudSchedulerScheduler`; exits zero having done nothing when the schedule is
+off; and otherwise calls Dagster's own per-schedule launch function, which writes
+the tick and submits the run. It exits non-zero when the evaluation fails, and
+the tick Job's own task retries are the recovery (Cloud Scheduler only starts
+the Job and never sees how the tick ended); the class sets Dagster's tick retry
+count above its default of zero (5 unless configured), since with zero a retry
+would not evaluate the failed tick again. A schedule that is on by default and
+has never been toggled has no stored state yet; the tick creates that state
+starting at the latest cron time, so the first tick after a deploy fires. When the instance's run coordinator is
+the queued one (Dagster's default when `dagster.yaml` names none) and a wake URL is set in its environment, it ends by requesting
+that URL so a daemon comes up to start the run, but only when a run is waiting
+for one: a run this tick just submitted, or a run of this schedule (Dagster's
+own `dagster/schedule_name` tag, in this code location) still `QUEUED`. The
+second case is a retry whose first attempt queued the run and then failed at
+the wake: the retry is deduplicated and submits nothing, yet the run still
+needs a daemon. A tick that evaluated to a skip, or found its cron time already
+fired with nothing left in the queue, wakes nothing. A failed wake request
+fails the tick, so the tick Job's retry tries the wake again.
+
+**The export.** `python -m cloud_scheduler export --module <definitions module>
+--code-location <key> --out schedules.auto.tfvars.json` loads the definitions and
+writes the module's `schedules` map as JSON, one entry per schedule, sorted, so an
+unchanged set of schedules writes an identical file. For each schedule it writes:
+
+- `crons`: the schedule's cron string, or each of them when it has several. A
+  standard five-field expression passes through unchanged. The macros Dagster accepts
+  (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`,
+  `@annually`) are written out as five fields.
+  Anything Cloud Scheduler cannot run as written (a seconds field, `L` or `#`,
+  a schedule whose times come from a function rather than a cron string) fails the export,
+  naming the schedule; nothing is silently skipped.
+- `time_zone`: the schedule's `execution_timezone`, or `Etc/UTC` when unset.
+- `paused`: true when the schedule's default status is stopped.
+
+Like the bucket sensor export it exits non-zero, leaving any previous file
+untouched, when the definitions fail to import or load, and it runs in the deploy
+pipeline from the code-server image just built, before `tofu apply`.
+
+The class and the tick use Dagster APIs that carry no stability promise. The kit's
+tests therefore run them against a real local Dagster instance, not a fake, on the
+Dagster version the kit's lock file pins, and the README says an upgrade of Dagster
+means running those tests first. They need no Google credentials or network; the
+Cloud Scheduler client is faked.
+
 ## Validation posture
 
 Kit templates are exercised by the examples: each example's README walks from
