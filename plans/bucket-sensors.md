@@ -5,7 +5,7 @@ specs:
   - specs/module-interface.md
   - specs/deployment-kit.md
 awaits:
-  - "Maintainer names the sandbox or origin on-demand deployment for the real apply"
+  - "Maintainer decides how the module wakes a deployment behind direct IAP (Notes, step 7)"
 issues: []
 ---
 
@@ -83,7 +83,8 @@ Out of scope:
 - [x] `kit` unit tests pass without Google credentials
 - [x] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
 - [ ] Adding a second sensor in Python and re-running export then plan adds only that sensor's resources; removing it plans only their destruction
-- [ ] Real apply: file lands, cold instance wakes, one run launches, instance scales back to zero
+- [x] Real apply: file lands, cold instance wakes, one run launches, instance scales back to zero (behind direct IAP, with the consumer's relay as the wake: Notes, step 7)
+- [ ] Real apply without IAP: the module's own push wake brings up a cold instance
 - [ ] Real apply: the same event delivered twice launches one run
 - [x] README states the feature's cost and its trade-offs
 
@@ -195,3 +196,70 @@ instance up for long.
   projects may need `roles/iam.serviceAccountTokenCreator` for the Pub/Sub
   service agent on the invoker (documented, not granted); the
   acknowledge-before-submit gap (risk above) is still unmeasured.
+
+### Step 7: real apply (2026-12-11)
+
+Applied in an adopting project: `on-demand`, direct IAP on the service, Dagster
+1.13.31, one bucket sensor, pinned to this branch's head.
+
+**What held.** Declared once in Python, exported to the generated file,
+planned and applied: topic, notification, both subscriptions and grants, and
+the subscription variable on the code server. Four file drops, one run each,
+all succeeded.
+
+Cold wake, times in UTC:
+
+| Time | Event |
+| --- | --- |
+| 03:09:09 | instance shut down (idle window) |
+| 03:09:39 | object finalized in the bucket |
+| 03:09:40 | wake request sent |
+| 03:10:15 | daemon up; the wake request answered 200 after 43 s |
+| 03:10:16 | first sensor tick reads the event from the pull subscription |
+| 03:10:20 | run launched |
+| 03:11:01 | run worker finished, succeeded |
+
+With a warm instance the sensor saw a drop within 14 s (its 30 s interval).
+After the earlier drops the instance returned to zero 15 minutes after the
+last request, as configured.
+
+**What did not: the module's push wake cannot pass direct IAP.** Pub/Sub push
+can only attach an OIDC token. IAP on a Cloud Run service with the managed
+OAuth client rejects that token form for a service account, the same refusal
+`wake_schedules` gets there. The cold wake above was made by a relay the
+consumer added outside the module: an Eventarc trigger on the module's topic
+starts a Workflows workflow, which fetches a short-lived access token for its
+own service account from IAM Credentials (scopes `openid` and
+`userinfo.email`) and sends a `GET /server_info` with it. That account holds
+`roles/iap.httpsResourceAccessor` on the service and token creator on itself.
+So the unwrapped-push wake of step 1 is still unproven on a real deployment
+without IAP (box above).
+
+Options for the module, for the maintainer:
+
+1. Build the relay in when IAP is on, for both `wake_schedules` and bucket
+   sensors. One workflow per deployment; a trigger per sensor.
+2. Take an IAP OAuth client id as the OIDC audience and require that client
+   allowlisted in IAP. Fewer resources, but it needs a custom OAuth client.
+3. At least a switch that drops the push wake, so a consumer's relay is the
+   only wake and no 401 retries run.
+
+**Found on the way.**
+
+- Workflows attaches its own OAuth2 token only to `googleapis.com` addresses
+  ("invalid domain for OAuth2"). Hence the explicit token fetch.
+- After first enabling the APIs, the Eventarc trigger was refused twice with a
+  403 naming Pub/Sub and went in a few minutes later. The token creator grant
+  also took about three minutes to take effect. Document both; a retry is
+  enough.
+- `-target` was needed to hold back unrelated pending changes. The module
+  plans cleanly that way.
+- Two "another SENSOR daemon is still sending heartbeats" errors while the old
+  and new revisions overlapped at the roll. They cleared within 30 s.
+- With IAP on, the module's push wake subscription is still created and its
+  deliveries are refused until the 10-minute retention drops them. Harmless,
+  but noise (option 3).
+
+**Still open.** The same event delivered twice; the acknowledge-before-submit
+gap; add and remove a second sensor against real state; the kit on Dagster
+1.13.33 against a real Pub/Sub (it ran on 1.13.31).
