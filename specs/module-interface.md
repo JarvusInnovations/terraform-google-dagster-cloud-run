@@ -108,8 +108,8 @@ module creates one **tick Job**: a Cloud Run Job on the code-server image, with
 the run worker's service account, environment and storage access, whose command
 is the kit's tick (see `deployment-kit.md`). For each cron of each entry it
 creates one Cloud Scheduler job, keyed by the schedule name and the cron so
-entries are independent, that runs the tick Job with the schedule's name as its
-argument, as a dedicated invoker service account that may run that Job and
+entries are independent, that runs the tick Job with the code location's key and
+the schedule's name as its arguments, as a dedicated invoker service account that may run that Job and
 nothing else. The request goes to the Cloud Run API, so it is the same in every
 ingress posture and never meets IAP.
 

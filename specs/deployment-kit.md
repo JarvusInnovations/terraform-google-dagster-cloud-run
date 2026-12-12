@@ -105,13 +105,19 @@ failure to reach Cloud Scheduler is logged and never fails the toggle: the store
 state is the truth and the tick process obeys it.
 
 **The tick.** `python -m cloud_scheduler tick --module <definitions module>
---schedule <name>` is what the tick Job runs. It loads the instance and, from its
+--code-location <key> --schedule <name>` is what the tick Job runs. The code
+location key is required because Dagster files tick history and schedule state
+under the location's name, so the tick must use the name the webserver uses. It loads the instance and, from its
 own image, the code location; refuses to run when the instance's scheduler is not
 `CloudSchedulerScheduler`; exits zero having done nothing when the schedule is
 off; and otherwise calls Dagster's own per-schedule launch function, which writes
 the tick and submits the run. It exits non-zero when the evaluation fails, so
-Cloud Scheduler's retry is the recovery. When the instance's run coordinator is
-the queued one and a wake URL is set in its environment, it ends by requesting
+Cloud Scheduler's retry is the recovery; the class sets Dagster's tick retry
+count above its default of zero (5 unless configured), since with zero a retry
+would not evaluate the failed tick again. A schedule that is on by default and
+has never been toggled has no stored state yet; the tick creates that state
+starting at the latest cron time, so the first tick after a deploy fires. When the instance's run coordinator is
+the queued one (Dagster's default when `dagster.yaml` names none) and a wake URL is set in its environment, it ends by requesting
 that URL so a daemon comes up to start the run.
 
 **The export.** `python -m cloud_scheduler export --module <definitions module>
@@ -120,10 +126,11 @@ writes the module's `schedules` map as JSON, one entry per schedule, sorted, so 
 unchanged set of schedules writes an identical file. For each schedule it writes:
 
 - `crons`: the schedule's cron string, or each of them when it has several. A
-  standard five-field expression passes through unchanged. The macros `@hourly`,
-  `@daily`, `@weekly`, `@monthly` and `@yearly` are written out as five fields.
-  Anything Cloud Scheduler cannot run as written (a seconds field, a schedule
-  whose times come from a function rather than a cron string) fails the export,
+  standard five-field expression passes through unchanged. The macros Dagster accepts
+  (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`,
+  `@annually`) are written out as five fields.
+  Anything Cloud Scheduler cannot run as written (a seconds field, `L` or `#`,
+  a schedule whose times come from a function rather than a cron string) fails the export,
   naming the schedule; nothing is silently skipped.
 - `time_zone`: the schedule's `execution_timezone`, or `Etc/UTC` when unset.
 - `paused`: true when the schedule's default status is stopped.
