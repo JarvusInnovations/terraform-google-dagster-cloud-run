@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [bucket-sensors]
 specs:
   - specs/module-interface.md
