@@ -313,15 +313,32 @@ off. Nothing applied; plans are read-only against the real state.
   that schedule's job: destroy `schedule["<name>-<sha1 of old cron>"]`, create
   `schedule["<name>-<sha1 of new cron>"]`. No other schedule, tick Job,
   invoker or grant changed. Edit and generated file reverted.
-- **Defect found by that plan.** The replacement job is created with
-  `paused = true`, because `paused` comes from the definition's
+- **Defect found by that plan, fixed 2026-12-13.** The replacement job was
+  created with `paused = true`, because `paused` came from the definition's
   `default_status` (this schedule ships off) and not from the stored toggle,
-  and `ignore_changes = [paused]` only protects the old job. A schedule that is
-  switched on in the UI and has its cron changed therefore gets a paused job and
-  stops firing, silently, until someone toggles it off and on. The reverse case
-  (default on, switched off) gets an enabled job that ticks and fires nothing.
-  Not fixed here; needs a decision (resume from the tick's own state, a
-  post-apply sync from the class, or a documented toggle step).
+  and `ignore_changes = [paused]` only protects the old job. A schedule
+  switched on in the UI whose cron changed got a paused job and stopped firing,
+  silently, until toggled off and on; the reverse case (default on, switched
+  off) got an enabled job that ticked and fired nothing. Fix (maintainer
+  decision): every job the module creates starts enabled (`paused = false`;
+  `ignore_changes` stays), and `paused` is gone from the `schedules` map and the
+  export (an older generated file's attribute is discarded). A tick that finds
+  its schedule off fires nothing and calls the class's
+  `sync_jobs(name, running=False)`, which pauses that schedule's enabled jobs
+  and logs, never raises, when Cloud Scheduler cannot be reached. So the stored
+  toggle is the truth again after at most one empty tick, in both directions,
+  and a schedule that ships off pauses its own job on its first tick. Each
+  run-worker account with schedules (the tick's identity) gets the existing
+  `<name_prefix>_schedule_toggle` custom role, under `schedule_pause_role`.
+  Tests: kit `uv run pytest` 85 passed (four new: off tick pauses only this
+  schedule's enabled jobs and is idempotent, cron change while on keeps firing,
+  cron change while off pauses the new job, a pause failure is logged and the
+  tick still succeeds; the CLI off path logs `could not pause` without
+  credentials and exits 0); `tofu test` 49 passed at root (the consolidated case
+  passes an old `paused = true` and gets an enabled job; the tick's grant is
+  asserted in on-demand and split and absent with the role off), 2 in the
+  example; `tofu fmt -check -recursive` and `tofu validate` at root and in all
+  four examples pass.
 - **Fires on time from zero.** Read from Dagster's own storage (the GraphQL
   endpoint was not reachable from the checking machine, below): 35 schedule
   ticks, all `SUCCESS`, one per hour, each with one run id; the last three runs
