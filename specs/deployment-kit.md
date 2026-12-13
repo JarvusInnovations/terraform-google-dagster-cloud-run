@@ -109,8 +109,10 @@ state is the truth and the tick process obeys it.
 location key is required because Dagster files tick history and schedule state
 under the location's name, so the tick must use the name the webserver uses. It loads the instance and, from its
 own image, the code location; refuses to run when the instance's scheduler is not
-`CloudSchedulerScheduler`; exits zero having done nothing when the schedule is
-off; and otherwise calls Dagster's own per-schedule launch function, which writes
+`CloudSchedulerScheduler`; when the schedule is off fires nothing, pauses the
+schedule's Cloud Scheduler jobs through the class (the module creates every job
+enabled; a failure to reach Cloud Scheduler is logged and never fails the tick),
+and exits zero; and otherwise calls Dagster's own per-schedule launch function, which writes
 the tick and submits the run. It exits non-zero when the evaluation fails, and
 the tick Job's own task retries are the recovery (Cloud Scheduler only starts
 the Job and never sees how the tick ended); the class sets Dagster's tick retry
@@ -141,7 +143,9 @@ unchanged set of schedules writes an identical file. For each schedule it writes
   a schedule whose times come from a function rather than a cron string) fails the export,
   naming the schedule; nothing is silently skipped.
 - `time_zone`: the schedule's `execution_timezone`, or `Etc/UTC` when unset.
-- `paused`: true when the schedule's default status is stopped.
+
+It writes no starting state: every job starts enabled, and the tick pauses the
+jobs of a schedule that is off.
 
 Like the bucket sensor export it exits non-zero, leaving any previous file
 untouched, when the definitions fail to import or load, and it runs in the deploy

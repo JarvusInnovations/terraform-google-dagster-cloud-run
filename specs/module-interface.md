@@ -102,8 +102,8 @@ changing its cron changes the job, and removing it destroys the job.
 
 The module's input is the `schedules` variable that file fills: a map, keyed by
 the Dagster schedule's name, of `{ crons (one or more five-field cron strings),
-time_zone (default "Etc/UTC"), paused (default false), code_location (optional
-when there is exactly one) }`. For each code location that has schedules the
+time_zone (default "Etc/UTC"), code_location (optional when there is exactly
+one) }`. For each code location that has schedules the
 module creates one **tick Job**: a Cloud Run Job on the code-server image, with
 the run worker's service account, environment and storage access, whose command
 is the kit's tick (see `deployment-kit.md`). For each cron of each entry it
@@ -125,11 +125,17 @@ What stays Dagster's own:
   Dagster's storage as always. The tick process reads that state and does
   nothing for a schedule that is off, so the switch takes effect at once. The
   kit's scheduler class then also pauses or resumes the schedule's Cloud
-  Scheduler jobs, so a schedule that is off costs nothing; the webserver's
-  service account gets the right to pause and resume jobs, and nothing more, for
-  that purpose. `paused` in the map is only a new job's starting state (from the
-  schedule's default status); afterwards the module ignores the flag, because
-  the toggle owns it.
+  Scheduler jobs, so a schedule that is off costs nothing. Every job the module
+  creates starts enabled, whatever the schedule's default status, because a job
+  created for a new schedule or a changed cron cannot know the stored toggle;
+  afterwards the module ignores the job's pause state, because the toggle owns
+  it. A tick that finds its schedule off fires nothing and pauses the
+  schedule's jobs itself, through the same call the toggle's stop makes, so the
+  stored state is the truth again after at most one empty tick: a schedule that
+  ships off pauses its job on its first tick, and a cron changed while the
+  schedule is on keeps firing. The webserver's service account and the tick's
+  (the run worker's) get the right to pause and resume jobs, and nothing more,
+  for these purposes.
 - **Daemon health.** The consumer's `dagster.yaml` names the kit's scheduler
   class. Dagster expects a scheduler daemon only for its own default class, so
   the daemon no longer evaluates schedules and the UI reports nothing missing.
