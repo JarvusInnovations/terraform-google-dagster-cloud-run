@@ -80,7 +80,6 @@ variable "schedules" {
   type = map(object({
     crons         = list(string)
     time_zone     = optional(string, "Etc/UTC")
-    paused        = optional(bool, false)
     code_location = optional(string)
   }))
   default = {}

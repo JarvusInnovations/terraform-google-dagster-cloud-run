@@ -479,10 +479,11 @@ variable "schedules" {
                        syntax); each becomes one Cloud Scheduler job named
                        <name_prefix>-schedule-<name>-<8 hex of sha1(cron)>
       - time_zone:     tz database name, default "Etc/UTC"
-      - paused:        a new job's starting state only (the schedule's default
-                       status); ignored afterwards, because the UI toggle owns it
       - code_location: the code_locations key the schedule lives in. Optional
                        when there is one location.
+    Every job starts enabled; the first tick of a schedule that is off pauses
+    its jobs, and the UI toggle pauses and resumes them afterwards. An older
+    generated file's "paused" attribute is ignored.
     Each code location with schedules gets one tick Cloud Run Job (the kit's
     tick, on the code-server image, as the run worker's service account). The
     images' dagster.yaml must name the kit's CloudSchedulerScheduler, or the
@@ -493,7 +494,6 @@ variable "schedules" {
   type = map(object({
     crons         = list(string)
     time_zone     = optional(string, "Etc/UTC")
-    paused        = optional(bool, false)
     code_location = optional(string)
   }))
   default = {}
@@ -523,7 +523,7 @@ variable "schedule_tick_resources" {
 }
 
 variable "schedule_pause_role" {
-  description = "With schedules, create a custom project role holding only cloudscheduler.jobs.get, list, pause and resume, and grant it to the primary service account, so the UI's schedule toggle also pauses and resumes the schedule's Cloud Scheduler jobs. Set false where the deployer cannot create custom roles (iam.roles.create): the toggle then still works through the tick's own check, and a stopped schedule's jobs keep starting a tick that does nothing."
+  description = "With schedules, create a custom project role holding only cloudscheduler.jobs.get, list, pause and enable (resume), and grant it to the primary service account and to each code location's run-worker account (the tick's), so the UI's schedule toggle pauses and resumes the schedule's Cloud Scheduler jobs, and a tick that finds its schedule off pauses them. Set false where the deployer cannot create custom roles (iam.roles.create): the toggle then still works through the tick's own check, and a stopped schedule's jobs keep starting a tick that does nothing."
   type        = bool
   default     = true
 }

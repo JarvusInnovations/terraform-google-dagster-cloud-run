@@ -90,7 +90,7 @@ run "ondemand_creates_tick_job_scheduler_job_and_rights" {
       google_cloud_scheduler_job.schedule["nightly-${substr(sha1("0 6 * * *"), 0, 8)}"].time_zone == "America/New_York" &&
       google_cloud_scheduler_job.schedule["nightly-${substr(sha1("0 6 * * *"), 0, 8)}"].paused == false
     )
-    error_message = "Each cron gets a Cloud Scheduler job named <name_prefix>-schedule-<name>-<8 hex of sha1(cron)>, in the entry's time zone."
+    error_message = "Each cron gets a Cloud Scheduler job named <name_prefix>-schedule-<name>-<8 hex of sha1(cron)>, in the entry's time zone, starting enabled."
   }
 
   assert {
@@ -122,9 +122,12 @@ run "ondemand_creates_tick_job_scheduler_job_and_rights" {
       google_project_iam_custom_role.schedule_toggle[0].role_id == "dagster_schedule_toggle" &&
       google_project_iam_custom_role.schedule_toggle[0].permissions == toset(["cloudscheduler.jobs.get", "cloudscheduler.jobs.list", "cloudscheduler.jobs.pause", "cloudscheduler.jobs.enable"]) &&
       google_project_iam_member.schedule_toggle[0].role == "projects/example-project/roles/dagster_schedule_toggle" &&
-      google_project_iam_member.schedule_toggle[0].member == "serviceAccount:sa@example-project.iam.gserviceaccount.com"
+      google_project_iam_member.schedule_toggle[0].member == "serviceAccount:sa@example-project.iam.gserviceaccount.com" &&
+      keys(google_project_iam_member.schedule_tick_pause) == ["pipeline"] &&
+      google_project_iam_member.schedule_tick_pause["pipeline"].role == "projects/example-project/roles/dagster_schedule_toggle" &&
+      google_project_iam_member.schedule_tick_pause["pipeline"].member == "serviceAccount:sa@example-project.iam.gserviceaccount.com"
     )
-    error_message = "The primary account gets a custom role with only get, list, pause and resume."
+    error_message = "The primary account and the tick's (run worker's) account get a custom role with only get, list, pause and resume."
   }
 
   assert {
@@ -152,7 +155,9 @@ run "consolidated_creates_them_without_a_wake" {
   variables {
     deployment_mode = "consolidated"
     schedules = {
-      nightly = { crons = ["0 6 * * *"], paused = true } # code_location defaults to the only one
+      # code_location defaults to the only one. "paused" is what an older
+      # generated file carried: it is discarded, and the job starts enabled.
+      nightly = { crons = ["0 6 * * *"], paused = true }
     }
   }
 
@@ -160,12 +165,12 @@ run "consolidated_creates_them_without_a_wake" {
     condition = (
       length(google_cloud_run_v2_job.schedule_tick) == 1 &&
       length(google_cloud_scheduler_job.schedule) == 1 &&
-      one(values(google_cloud_scheduler_job.schedule)).paused == true &&
+      one(values(google_cloud_scheduler_job.schedule)).paused == false &&
       one(values(google_cloud_scheduler_job.schedule)).time_zone == "Etc/UTC" &&
       length(google_cloud_run_v2_service_iam_member.schedule_tick_wake_invoker) == 0 &&
       !anytrue([for v in google_cloud_run_v2_job.schedule_tick["pipeline"].template[0].template[0].containers[0].env : startswith(v.name, "DAGSTER_SCHEDULE_TICK_")])
     )
-    error_message = "Consolidated creates the tick Job and the job (starting paused when the entry says so), with no wake."
+    error_message = "Consolidated creates the tick Job and the job (enabled, whatever an older file's paused says), with no wake."
   }
 }
 
@@ -201,6 +206,7 @@ run "split_creates_them_for_the_named_location" {
       google_cloud_run_v2_job.schedule_tick["reports"].template[0].template[0].containers[0].image == "example.invalid/reports:1" &&
       keys(google_cloud_run_v2_job_iam_member.schedule_tick_launches_runs) == ["reports"] &&
       google_cloud_run_v2_job_iam_member.schedule_tick_launches_runs["reports"].name == "dagster-run-worker-reports" &&
+      keys(google_project_iam_member.schedule_tick_pause) == ["reports"] &&
       one(values(google_cloud_scheduler_job.schedule)).http_target[0].uri == "https://run.googleapis.com/v2/projects/example-project/locations/us-central1/jobs/dagster-tick-reports:run" &&
       length(google_cloud_run_v2_service_iam_member.schedule_tick_wake_invoker) == 0
     )
@@ -269,9 +275,10 @@ run "pause_role_can_be_turned_off" {
     condition = (
       length(google_project_iam_custom_role.schedule_toggle) == 0 &&
       length(google_project_iam_member.schedule_toggle) == 0 &&
+      length(google_project_iam_member.schedule_tick_pause) == 0 &&
       length(google_cloud_scheduler_job.schedule) == 1
     )
-    error_message = "schedule_pause_role = false creates no custom role and still creates the jobs."
+    error_message = "schedule_pause_role = false creates no custom role and no grant of it, and still creates the jobs."
   }
 }
 

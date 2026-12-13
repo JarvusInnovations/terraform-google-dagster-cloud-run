@@ -34,8 +34,10 @@ It loads the instance from ``DAGSTER_HOME`` and the code location in-process,
 under the same location name as the workspace (``--code-location``, the
 ``code_locations`` key), so the tick and run land in the schedule's own
 history. It refuses to run unless the instance's scheduler is
-``CloudSchedulerScheduler``; does nothing, exiting 0, when the schedule is
-off; and otherwise calls Dagster's own per-schedule function
+``CloudSchedulerScheduler``; when the schedule is off it fires nothing, pauses
+the schedule's Cloud Scheduler jobs through the class (the module creates every
+job enabled, so a schedule that ships off, or whose cron changed while it was
+off, stops costing ticks after one), and exits 0; and otherwise calls Dagster's own per-schedule function
 (``launch_scheduled_runs_for_schedule_iterator``), which writes the tick and
 submits the run exactly as the daemon would, and fires a cron time at most
 once. It exits non-zero when the evaluation or the run submission fails, so
@@ -273,6 +275,7 @@ class TickResult:
     schedule: str
     fired: bool  # False: the schedule is off
     run_ids: list[str] = field(default_factory=list)
+    paused_jobs: list[str] = field(default_factory=list)  # paused because it is off
     errors: list[SerializableErrorInfo] = field(default_factory=list)
     woke: bool = False
 
@@ -342,8 +345,12 @@ def fire(
         if stored is not None and stored.instigator_type != InstigatorType.SCHEDULE:
             raise TickError(f"stored state for {schedule_name!r} is not a schedule's")
         if not schedule.get_current_instigator_state(stored).is_running:
-            log.info("schedule %s is off; nothing to do", schedule_name)
-            return TickResult(schedule_name, fired=False)
+            # The module creates every job enabled, since it cannot know the
+            # stored toggle: a job for a schedule that is off is paused here,
+            # by the same call the toggle's stop makes. Never raises.
+            log.info("schedule %s is off; firing nothing and pausing its jobs", schedule_name)
+            paused = scheduler.sync_jobs(schedule_name, running=False)
+            return TickResult(schedule_name, fired=False, paused_jobs=paused)
         if stored is None:
             # Running by default and never toggled. The daemon would record it
             # as started on its first pass and fire from the next cron time;
@@ -588,7 +595,6 @@ def collect(defs: dg.Definitions, code_location: str) -> dict[str, dict[str, Any
         out[schedule.name] = {
             "crons": cloud_scheduler_crons(schedule.name, schedule.cron_schedule),
             "time_zone": schedule.execution_timezone or "Etc/UTC",
-            "paused": schedule.default_status != dg.DefaultScheduleStatus.RUNNING,
             "code_location": code_location,
         }
     return out
@@ -646,7 +652,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"cloud_scheduler tick: {exc}", file=sys.stderr)
         return 1
     if not result.fired:
-        print(f"schedule {args.schedule} is off; nothing fired", file=sys.stderr)
+        print(
+            f"schedule {args.schedule} is off; nothing fired; jobs paused:"
+            f" {result.paused_jobs or 'none'}",
+            file=sys.stderr,
+        )
     else:
         print(f"schedule {args.schedule}: runs {result.run_ids or 'none'}", file=sys.stderr)
     return 0

@@ -219,9 +219,11 @@ Cloud Run Admin API's `jobs/<tick Job>:run` with
 `--code-location <location> --schedule <name>` as argument overrides. Since
 the call goes to a Google API, it is the same in every ingress posture and
 never meets IAP. The tick loads the definitions from its own image, fires
-that one schedule through Dagster's own per-schedule function, and exits. A
-schedule's `paused` sets only a new job's state (from its default status);
-afterwards the UI toggle owns it.
+that one schedule through Dagster's own per-schedule function, and exits.
+Every job starts enabled, whatever the schedule's default status: a tick that
+finds its schedule off fires nothing and pauses the schedule's jobs, so a
+schedule that ships off costs one empty tick, and a cron changed while it is
+switched on keeps firing. Afterwards the UI toggle pauses and resumes them.
 
 **Rights**, each as narrow as IAM allows:
 
@@ -230,14 +232,15 @@ afterwards the UI toggle owns it.
   `roles/run.invoker` cannot pass argument overrides
   (`run.jobs.runWithOverrides`); this role adds only that and cancelling an
   execution.
-- The primary service account (the webserver's) gets a custom project role,
+- The primary service account (the webserver's) and each run-worker account
+  with schedules (the tick's) get a custom project role,
   `<name_prefix>_schedule_toggle`, with only `cloudscheduler.jobs.get`,
-  `list`, `pause` and `resume`, so the UI toggle also pauses a stopped
-  schedule's jobs. Cloud Scheduler has no per-job IAM, so this is
-  project-wide. Creating it needs `iam.roles.create`; where that is not
-  allowed, set `schedule_pause_role = false`: the toggle still works, since the
-  tick reads it, but a stopped schedule's jobs keep starting ticks that do
-  nothing.
+  `list`, `pause` and `enable` (resume), so the UI toggle, and a tick that
+  finds its schedule off, pause a stopped schedule's jobs. Cloud Scheduler has
+  no per-job IAM, so this is project-wide. Creating it needs
+  `iam.roles.create`; where that is not allowed, set
+  `schedule_pause_role = false`: the toggle still works, since the tick reads
+  it, but a stopped schedule's jobs keep starting ticks that do nothing.
 - Each run-worker account with schedules gets
   `roles/run.jobsExecutorWithOverrides` on its own run-worker Job, so that
   with Dagster's default run coordinator the tick can launch the run itself.

@@ -224,9 +224,13 @@ def test_a_late_tick_fires_only_the_latest_missed_time(instance):
 
 
 def test_off_schedule_launches_nothing_until_switched_on(instance, cloud):
+    parent = cloud.parent + "/jobs/"
     off = fire(instance, "hourly", at(2026, 12, 12, 10, 0, 5))  # STOPPED by default
     assert not off.fired and off.run_ids == []
     assert ticks(instance, "hourly") == [] and runs(instance, "hourly") == []
+    # The module created its jobs enabled; the first tick finds it off and pauses them.
+    assert off.paused_jobs == [parent + j for j in HOURLY_JOBS]
+    assert all(cloud.jobs[parent + j] == "PAUSED" for j in HOURLY_JOBS)
 
     # The call the UI's toggle makes (dagster-graphql's start_schedule mutation).
     with freeze_time(at(2026, 12, 12, 10, 20)):
@@ -268,6 +272,59 @@ def test_default_running_schedule_switched_off_and_reset(instance, cloud):
     with freeze_time(at(2026, 12, 12, 8)):
         instance.reset_schedule(schedule)  # back to the default: running
     assert len(fire(instance, "nightly", at(2026, 12, 13, 7, 0, 4)).run_ids) == 1
+
+
+# --- Jobs start enabled; a tick that finds its schedule off pauses them -----------
+
+
+def test_off_tick_pauses_only_this_schedules_enabled_jobs(instance, cloud):
+    parent = cloud.parent + "/jobs/"
+    first = fire(instance, "hourly", at(2026, 12, 12, 10, 0, 5))
+    assert first.paused_jobs == [parent + j for j in HOURLY_JOBS]
+    assert all(cloud.jobs[parent + j] == "ENABLED" for j in OTHER_JOBS)
+
+    # Already paused: a later off tick (a retry, or a manual run) changes nothing.
+    cloud.calls.clear()
+    again = fire(instance, "hourly", at(2026, 12, 12, 11, 0, 5))
+    assert again.paused_jobs == [] and [c for c in cloud.calls if c[0] != "list"] == []
+
+
+def test_cron_change_while_switched_on_keeps_firing(instance, cloud):
+    """Ships off, switched on in the UI, then its cron changes: the new job is
+    created enabled, as every job is, and its first tick fires."""
+    parent = cloud.parent + "/jobs/"
+    with freeze_time(at(2026, 12, 12, 9, 30)):
+        instance.start_schedule(remote_schedule(instance, "hourly"))
+    new_job = parent + "dagster-schedule-hourly-fedcba98"
+    cloud.jobs[new_job] = "ENABLED"
+
+    result = fire(instance, "hourly", at(2026, 12, 12, 10, 0, 5))
+    assert result.fired and len(result.run_ids) == 1 and result.paused_jobs == []
+    assert cloud.jobs[new_job] == "ENABLED"
+
+
+def test_cron_change_while_switched_off_pauses_the_new_job(instance, cloud):
+    """The reverse: on by default, switched off in the UI, then its cron
+    changes. The new job starts enabled; its first tick fires nothing and
+    pauses it."""
+    parent = cloud.parent + "/jobs/"
+    schedule = remote_schedule(instance, "nightly")
+    instance.stop_schedule(schedule.get_remote_origin_id(), schedule.selector_id, schedule)
+    assert cloud.jobs[parent + "dagster-schedule-nightly-0123abcd"] == "PAUSED"
+    new_job = parent + "dagster-schedule-nightly-fedcba98"
+    cloud.jobs[new_job] = "ENABLED"
+
+    result = fire(instance, "nightly", at(2026, 12, 12, 7, 0, 4))
+    assert not result.fired and result.run_ids == [] and runs(instance, "nightly") == []
+    assert result.paused_jobs == [new_job] and cloud.jobs[new_job] == "PAUSED"
+
+
+def test_off_tick_pause_failure_is_logged_and_never_fails(instance, cloud, caplog):
+    cloud.fail = RuntimeError("permission denied")
+    with caplog.at_level(logging.ERROR, logger="dagster.cloud_scheduler"):
+        result = cloud_scheduler.tick(MODULE, LOCATION, "hourly", instance, at(2026, 12, 12, 10, 0, 5))
+    assert not result.fired and result.paused_jobs == []
+    assert "could not pause" in caplog.text and "permission denied" in caplog.text
 
 
 def test_day_of_month_or_day_of_week(instance):
@@ -570,8 +627,11 @@ def test_cli_tick_fires_and_is_idempotent(make_instance):
     assert 1 <= len(fired) <= 2
     assert len(ticks(instance, "every_minute")) == len(fired)
 
+    # Off: fires nothing and exits 0. Its pause cannot reach Cloud Scheduler
+    # here (no credentials), which is logged and does not fail the tick.
     off = run_cli(home, *tick_args("hourly"))
     assert off.returncode == 0 and "is off" in off.stderr
+    assert "could not pause" in off.stderr
 
 
 def test_cli_tick_refuses_the_default_scheduler(make_instance):
@@ -665,19 +725,16 @@ def test_export_writes_a_sorted_stable_map(defs_module, tmp_path):
             "alpha": {
                 "code_location": "analytics",
                 "crons": ["0 12 1 * *", "30 6 * * MON-FRI"],
-                "paused": False,
                 "time_zone": "America/New_York",
             },
             "mid": {
                 "code_location": "analytics",
                 "crons": ["*/15 * * * *"],
-                "paused": True,
                 "time_zone": "Etc/UTC",
             },
             "zeta": {
                 "code_location": "analytics",
                 "crons": ["0 0 * * *"],
-                "paused": True,
                 "time_zone": "Etc/UTC",
             },
         }
@@ -796,10 +853,10 @@ def test_export_runs_as_a_module(tmp_path):
     assert schedules["nightly"] == {
         "code_location": LOCATION,
         "crons": ["0 2 * * *"],
-        "paused": False,
         "time_zone": "America/New_York",
     }
-    assert schedules["hourly"]["paused"] is True
+    # No starting state: every job starts enabled, and the tick pauses an off one.
+    assert all("paused" not in s for s in schedules.values())
 
 
 def test_example_export_matches_the_committed_file(tmp_path):
