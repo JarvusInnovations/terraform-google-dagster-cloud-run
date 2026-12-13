@@ -78,6 +78,9 @@ on:
       result:
         description: success or failure
         value: ${{ jobs.deploy.outputs.result }}
+      url:
+        description: The webserver's run.app URL, read back after the roll. Empty when the roll did not finish.
+        value: ${{ jobs.deploy.outputs.url }}
 
 jobs:
   deploy:
@@ -93,6 +96,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       result: ${{ steps.report.outputs.result }}
+      url: ${{ steps.roll.outputs.url }}
     steps:
       # The caller's repository: the code to build.
       - uses: actions/checkout@v7

@@ -85,7 +85,9 @@ runs:
         status=0
         export_one() {  # <kit module> <committed file> <out name>
           echo "=== python -m $1 export --module $MODULE --code-location $LOCATION"
-          if ! docker run --rm -v "$out:/out" --entrypoint python "$IMAGE" \
+          # As the runner's user: an image that runs as root would leave the export
+          # root-owned and unreadable to the compare step.
+          if ! docker run --rm --user "$(id -u):$(id -g)" -v "$out:/out" --entrypoint python "$IMAGE" \
               -m "$1" export --module "$MODULE" --code-location "$LOCATION" --out "/out/$3"; then
             echo "::error::The $1 export failed (see above). The definitions must import in the code-server image."
             status=1
