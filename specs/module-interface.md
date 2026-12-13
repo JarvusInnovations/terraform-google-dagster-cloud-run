@@ -260,8 +260,11 @@ In its place the module creates, in `on-demand` mode with the daemon sidecar:
   a 401 or 403 fails the execution and is not retried;
 - one **Eventarc trigger** per bucket sensor, on the topic that sensor already
   has, starting that workflow. The event is not read;
-- the grants that needs and no others: the wake invoker may start the workflow
-  and may mint its own access tokens. It already has IAP access on the service.
+- the grants that needs and no others: the wake invoker, which the trigger and
+  the workflow both run as, may start the workflow and may mint its own access
+  tokens. It already has IAP access on the service. Workflows has no
+  per-workflow IAM, so the first grant is `roles/workflows.invoker` on the
+  project: the invoker may start any workflow there.
 
 The workflow, the triggers and their grants exist only with IAP on and at least
 one bucket sensor that wakes. Without IAP nothing here changes, and every
