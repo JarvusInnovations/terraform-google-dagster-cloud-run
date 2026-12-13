@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [bucket-sensors, cloud-scheduler-schedules]
 specs:
   - specs/module-interface.md
