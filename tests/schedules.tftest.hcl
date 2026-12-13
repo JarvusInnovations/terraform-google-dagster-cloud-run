@@ -301,9 +301,9 @@ run "no_daemon_tells_the_tick" {
   }
 }
 
-# --- IAP switches the wake token ---
+# --- Behind IAP the wake runs a Job; the tick wakes with an access token ---
 
-run "iap_switches_wake_tokens_to_access_tokens" {
+run "iap_wake_schedules_run_a_wake_job_through_the_admin_api" {
   command = plan
 
   variables {
@@ -315,11 +315,37 @@ run "iap_switches_wake_tokens_to_access_tokens" {
 
   assert {
     condition = (
-      length(google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].oidc_token) == 0 &&
-      google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].oauth_token[0].scope == "openid https://www.googleapis.com/auth/userinfo.email" &&
-      google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].oauth_token[0].service_account_email == "sa@example-project.iam.gserviceaccount.com"
+      google_cloud_scheduler_job.wake["55 5 * * *"].name == "dagster-wake-${substr(sha1("55 5 * * *"), 0, 8)}" &&
+      google_cloud_scheduler_job.wake["55 5 * * *"].http_target[0].http_method == "POST" &&
+      google_cloud_scheduler_job.wake["55 5 * * *"].http_target[0].uri == "https://run.googleapis.com/v2/projects/example-project/locations/us-central1/jobs/dagster-wake:run" &&
+      length(google_cloud_scheduler_job.wake["55 5 * * *"].http_target[0].oidc_token) == 0 &&
+      google_cloud_scheduler_job.wake["55 5 * * *"].http_target[0].oauth_token[0].scope == "https://www.googleapis.com/auth/cloud-platform" &&
+      google_cloud_scheduler_job.wake["55 5 * * *"].http_target[0].oauth_token[0].service_account_email == "sa@example-project.iam.gserviceaccount.com"
     )
-    error_message = "Behind IAP a wake_schedules job sends an access token with the openid and userinfo.email scopes, not an OIDC token."
+    error_message = "Behind IAP the wake job keeps its address and name and runs the wake Job through the Cloud Run Admin API (a googleapis.com host) with an access token."
+  }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_job.wake[0].name == "dagster-wake" &&
+      google_cloud_run_v2_job.wake[0].template[0].template[0].service_account == "sa@example-project.iam.gserviceaccount.com" &&
+      google_cloud_run_v2_job.wake[0].template[0].template[0].containers[0].image == "example.invalid/webserver:1" &&
+      google_cloud_run_v2_job.wake[0].template[0].template[0].containers[0].command[0] == "python3" &&
+      strcontains(google_cloud_run_v2_job.wake[0].template[0].template[0].containers[0].command[2], "scopes=openid,https://www.googleapis.com/auth/userinfo.email") &&
+      contains([for v in google_cloud_run_v2_job.wake[0].template[0].template[0].containers[0].env : "${v.name}=${v.value}"], "DAGSTER_WAKE_URL=https://dagster-example.a.run.app/server_info") &&
+      google_cloud_run_v2_job.wake[0].template[0].template[0].max_retries == 3
+    )
+    error_message = "The wake Job runs the webserver image as the invoker account, with an inline command that GETs /server_info with an access token carrying the IAP scopes."
+  }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_job_iam_member.wake_job_runner[0].name == "dagster-wake" &&
+      google_cloud_run_v2_job_iam_member.wake_job_runner[0].role == "roles/run.invoker" &&
+      google_cloud_run_v2_job_iam_member.wake_job_runner[0].member == "serviceAccount:sa@example-project.iam.gserviceaccount.com" &&
+      google_iap_web_cloud_run_service_iam_member.wake_iap[0].role == "roles/iap.httpsResourceAccessor"
+    )
+    error_message = "The invoker may run that one Job (roles/run.invoker on it) and pass IAP."
   }
 
   assert {
@@ -329,6 +355,21 @@ run "iap_switches_wake_tokens_to_access_tokens" {
       google_iap_web_cloud_run_service_iam_member.schedule_tick_wake_iap["pipeline"].project == "123456789"
     )
     error_message = "Behind IAP the tick wakes with an access token and its account may pass IAP."
+  }
+}
+
+run "iap_without_wake_schedules_makes_no_wake_job" {
+  command = plan
+
+  variables {
+    deployment_mode    = "on-demand"
+    iap_allowed_domain = "example.com"
+    project_number     = "123456789"
+  }
+
+  assert {
+    condition     = length(google_cloud_run_v2_job.wake) == 0 && length(google_cloud_run_v2_job_iam_member.wake_job_runner) == 0 && length(google_cloud_scheduler_job.wake) == 0
+    error_message = "The wake Job and its grant exist only with IAP on and wake_schedules set."
   }
 }
 
@@ -347,9 +388,14 @@ run "wake_schedules_without_iap_keep_the_oidc_token" {
       length(google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].oauth_token) == 0 &&
       google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].oidc_token[0].audience == "https://dagster-example.a.run.app" &&
       google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].oidc_token[0].service_account_email == "sa@example-project.iam.gserviceaccount.com" &&
+      google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].http_method == "GET" &&
+      google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].uri == "https://dagster-example.a.run.app/server_info" &&
+      google_cloud_scheduler_job.wake[one(keys(google_cloud_scheduler_job.wake))].http_target[0].body == null &&
+      length(google_cloud_run_v2_job.wake) == 0 &&
+      length(google_cloud_run_v2_job_iam_member.wake_job_runner) == 0 &&
       length(google_cloud_scheduler_job.schedule) == 0
     )
-    error_message = "Without IAP a wake_schedules job is unchanged: same name, OIDC token with the service URL as audience, no access token."
+    error_message = "Without IAP a wake_schedules job is unchanged: same name, a GET of /server_info with an OIDC token for the service URL, no access token, no wake Job."
   }
 }
 

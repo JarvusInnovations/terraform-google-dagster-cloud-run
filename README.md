@@ -151,15 +151,21 @@ wake_schedules  = ["55 5 * * *", "55 17 * * *"] # for schedules at 6:00 and 18:0
 wake_time_zone  = "America/New_York"
 ```
 
-Each cron string becomes a Cloud Scheduler HTTP job that sends a `GET` to the
-webserver's `/server_info` (under `path_prefix`) as a dedicated invoker
+Each cron string becomes a Cloud Scheduler job, run as a dedicated invoker
 service account (`wake_service_account_email` output). That account holds only
 `roles/run.invoker` on the service, plus `roles/iap.httpsResourceAccessor`
-when IAP is on. Without IAP the job sends an OIDC token. With
-`iap_allowed_domain` set it sends an OAuth access token with the `openid` and
-`userinfo.email` scopes instead, because IAP accepts a service account's OIDC
-token only when its audience is an OAuth client ID, which Google's managed
-IAP client does not provide. Offsets are yours: the module does not read your Dagster
+when IAP is on. Without IAP the job sends a `GET` to the webserver's
+`/server_info` (under `path_prefix`) with an OIDC token. With
+`iap_allowed_domain` set that cannot work: IAP accepts a service account's OIDC
+token only when its audience is an OAuth client ID, which Google's managed IAP
+client does not provide, and Cloud Scheduler attaches an access token only to a
+`*.googleapis.com` URL. So behind IAP the job runs a small wake Cloud Run Job,
+`<name_prefix>-wake`, through the Cloud Run Admin API, and that Job makes the
+`GET` with an access token of the same account (scopes `openid` and
+`userinfo.email`). The Job runs your webserver image with an inline Python
+command (standard library only; the image needs `python3` on its `PATH`, as any
+Dagster image has) and retries a failed wake up to three times; the account
+also gets `roles/run.invoker` on that one Job. Offsets are yours: the module does not read your Dagster
 schedules. Enable `cloudscheduler.googleapis.com` first, and note that the
 identity running `tofu apply` needs `iam.serviceAccounts.actAs` on the
 invoker account. `wake_schedules` fails at plan time outside `on-demand` or
