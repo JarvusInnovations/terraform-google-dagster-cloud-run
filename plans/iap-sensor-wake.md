@@ -3,8 +3,7 @@ status: planned
 depends: [bucket-sensors]
 specs:
   - specs/module-interface.md
-awaits:
-  - "Maintainer picks how a bucket sensor wakes a deployment behind direct IAP: a relay built into the module (recommended), a custom OAuth client as the OIDC audience, or only a switch that drops the push wake"
+awaits: []
 issues: []
 ---
 
@@ -20,7 +19,7 @@ a consumer has to add its own relay. See
 [bucket-sensors](bucket-sensors.md), Notes, step 7, for the measurements and the
 three options.
 
-Recommended, pending the decision: with IAP on, the module replaces the push
+Decided (maintainer, 2026-12-13: build the relay in): with IAP on, the module replaces the push
 wake with a relay of its own, shaped like the wake `wake_schedules` already uses
 behind IAP: something Google-native receives the topic's event and makes the
 request with an access token of the wake invoker. The consumer-built relay that
@@ -37,7 +36,7 @@ sensors.
 
 ## Approach
 
-1. Spec change, once the option is chosen.
+1. Spec change.
 2. Offline: with IAP on, the push wake subscription is not created and the
    relay is; with IAP off, every existing address is unchanged.
 3. Real apply on a deployment behind IAP: remove the consumer's relay, apply,
