@@ -34,6 +34,12 @@ In scope:
   Containerfile path and build context as inputs. It finds the Jobs by the
   `dagster-deployment`, `dagster-image` and `dagster-code-location` labels and
   never runs `tofu`.
+- Three composite actions the workflow is built from, usable on their own by a
+  project with a different pipeline shape: `build` (images from the kit's
+  Containerfile, tagged by commit, reused when the registry has them), `roll`
+  (find by label, move to digests, verify, roll back by commit) and
+  `export-check` (run the schedule and sensor exports on a pull request and fail
+  when the committed map is stale).
 - README: the feature, what the deploy account can and cannot do, rollback.
 
 Out of scope:
@@ -76,6 +82,7 @@ To be written first, as this plan's opening commit:
 - [ ] The workflow's script tests pass without Google credentials
 - [ ] Real: a merge in a calling repository builds, rolls the service and every Job found by label, verifies, and comments on the pull request
 - [ ] Real: a dispatch with an older commit rolls back
+- [ ] `export-check` fails a pull request whose committed schedule or sensor map differs from a fresh export, and passes when they match
 - [ ] Real: the deploy account is refused when it tries anything outside its grants (one negative check)
 - [ ] README states what the deploy account can do and how to roll back
 
