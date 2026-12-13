@@ -77,8 +77,9 @@ switching modes never touches it.
 Schedules in `on-demand` fire only while the instance is up. The supported pattern
 for a small number of predictable cron times is to wake the instance shortly before
 each one: an optional `wake_schedules` list of cron strings creates one Cloud
-Scheduler HTTP job per entry that `GET`s the webserver's `/server_info` (under
-`path_prefix`) with an OIDC token from a dedicated invoker service account. The
+Scheduler job per entry that, without IAP, `GET`s the webserver's `/server_info`
+(under `path_prefix`) with an OIDC token from a dedicated invoker service
+account, and behind IAP runs a wake Job that makes that request (below). The
 consumer writes each wake cron already offset (e.g. `"55 5 * * *"` for a 6:00
 schedule); the module does not derive offsets from Dagster schedules. Cloud Run
 keeps an idle instance up for a window (about 15 minutes, not guaranteed), so the
@@ -170,10 +171,27 @@ With `iap_allowed_domain` set, IAP checks a request before Cloud Run does, and
 IAP accepts a service account's OIDC token only when its audience is an OAuth
 client ID; with Google's managed IAP client there is none to use. A service
 account passes instead with an OAuth 2.0 **access token** carrying the `openid`
-and `userinfo.email` scopes. So with `iap_allowed_domain` set, every Cloud
-Scheduler wake (`wake_schedules`), and the wake a tick process makes, sends that access token
-in place of the OIDC token. The job's address does not change; an existing
-deployment sees an in-place update of its token block
+and `userinfo.email` scopes. Cloud Scheduler, though, attaches an access token
+only to a `*.googleapis.com` host (it refuses any other URL), so it cannot send
+one to the service itself. So with `iap_allowed_domain` set:
+
+- the wake a tick process makes sends that access token, minted in the tick Job
+  for its own identity;
+- a `wake_schedules` Cloud Scheduler job no longer calls the service. It runs a
+  small **wake Job** through the Cloud Run Admin API (a Google API, with an
+  access token, as the schedule tick Jobs are run), and that Job makes the
+  request: a `GET` of `/server_info` with an access token of its own identity,
+  the same invoker account, with the `openid` and `userinfo.email` scopes. The
+  Job runs the webserver image with an inline command that uses only Python's
+  standard library and the metadata server, so it needs nothing from the kit.
+  A non-2xx answer fails the Job's task, and the Job's own retries try again.
+  The invoker account gets `roles/run.invoker` on that one Job (to run it) and
+  IAP access on the service (to pass IAP), nothing more. The wake Job and that
+  grant exist only with IAP on and `wake_schedules` set.
+
+The Cloud Scheduler job's address and name do not change; an existing
+deployment behind IAP sees an in-place update of its target and token, and one
+without IAP sees no change at all
 ([state addresses are the compatibility surface](principles.md#state-addresses-are-the-compatibility-surface)).
 
 An idle daemon polls run storage continuously (run queue, schedule and sensor
