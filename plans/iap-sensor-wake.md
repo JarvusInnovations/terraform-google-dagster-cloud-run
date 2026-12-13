@@ -1,5 +1,6 @@
 ---
-status: in-progress
+status: done
+pr: 12
 depends: [bucket-sensors]
 specs:
   - specs/module-interface.md
@@ -44,8 +45,8 @@ sensors", the paragraph "Behind IAP the wake is a relay, not a push".
 ## Validation
 
 - [x] `tofu test`: IAP on creates the relay and no push wake subscription; IAP off plans no change for existing consumers
-- [ ] Real, behind IAP, from zero: one file wakes the instance and launches one run, with no relay outside the module
-- [ ] Real: no refused deliveries on any subscription afterwards
+- [x] Real, behind IAP, from zero: one file wakes the instance and launches one run, with no relay outside the module
+- [x] Real: no refused deliveries on any subscription afterwards
 - [x] README: the feature's extra resources and cost behind IAP
 
 ## Risks / unknowns
@@ -163,6 +164,36 @@ with `eventarc.googleapis.com` and `workflows.googleapis.com` already enabled:
    longer exists, and the one push subscription left (Eventarc's) shows only
    `ack` responses. The workflow shows no failed executions. **Ticks box 3.**
 
+### Real apply (measured 2026-12-13)
+
+An adopting deployment behind direct IAP, `on-demand`, one bucket sensor, pinned
+to this branch at 287e4aa, which until then woke through its own relay outside
+the module. Times in UTC.
+
+- **Step one, both relays in place.** The plan was 4 to add (workflow, trigger,
+  two grants) and 1 to destroy (the push wake subscription); applied at 22:30
+  with no error and no new service revision. With the instance at zero for 16
+  minutes, one object was written at 22:32:42. The module's workflow started
+  1 s later, got its token, and its `GET /server_info` returned 200 on the
+  first attempt after a 41 s cold start. One sensor tick, one run with run key
+  `<object>#<generation>`, succeeded 77 s after the upload. The grants were two
+  minutes old and showed no propagation error. Both relays fired, as expected.
+- **Step two, the adopter's relay removed** (6 destroyed, 22:41). With the
+  instance at zero again, one object at 23:20:12: exactly one workflow
+  execution, SUCCEEDED with 200 in 42 s with one attempt; exactly one
+  `GET /server_info` from Workflows; one tick, one run, succeeded 86 s after
+  the upload; the next tick skipped with no new events.
+- **No refused deliveries.** The topic then had two subscriptions, the pull
+  subscription and the trigger's own. `push_request_count` showed only
+  `ack_200` on the trigger's subscription and no 401 or 403 anywhere. No
+  execution of the workflow failed.
+- The Workflows API accepted the workflow source as written. Eventarc and
+  Workflows were already enabled in that project, so the first-enable delays
+  noted above were not seen again.
+
 ## Follow-ups
 
-(Populated at closeout.)
+- **Dropped: narrowing `roles/workflows.invoker` with an IAM condition.** It is
+  project-wide because Workflows has no per-workflow IAM. A condition on the
+  resource name might narrow it; a wrong one would silently stop every wake.
+  Not worth the risk without a reason.
