@@ -412,8 +412,12 @@ IAP with `wake_schedules`, the wake Job; `daemon_image` by the daemon container;
 each code location's image by its code server, its run-worker Job and, with
 `schedules`, its schedule tick Job (which also sets `DAGSTER_CURRENT_IMAGE` to it).
 A consumer that rolls images outside Terraform (a deploy workflow) must move every
-one of them, or the next plan moves the rest. The module says which Jobs those are
-in an output, so the workflow need not know the module's naming.
+one of them, or the next plan moves the rest. So every Cloud Run Job that runs an image
+input carries labels a caller can select it by, with no list of names:
+`dagster-deployment` (the instance's `name_prefix`, which is unique per instance in a
+project, so two instances never select each other's jobs), `dagster-image`
+(`webserver` or `code-server`) and, on code-server jobs, `dagster-code-location` (the
+`code_locations` key). The same Jobs are also in an output, for per-job grants.
 
 ## Outputs
 
