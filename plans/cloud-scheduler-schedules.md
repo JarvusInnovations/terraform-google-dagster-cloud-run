@@ -420,11 +420,16 @@ Admin API, `oauth_token` with the cloud-platform scope; no rename). One
 forced run of that Cloud Scheduler job at 17:11:25 UTC: attempt recorded with
 an empty (OK) status; one wake Job execution, created 17:11:26, succeeded at
 17:11:37 with no retry; its log line `wake .../server_info: HTTP 200`; the
-service's request log has `GET /server_info 200` at 17:11:34. The instance
-was already up (instance count 1 before the run), so this proves the token
-passes IAP and the request is answered, not a cold start; the service did not
-reach zero in the following fifteen minutes, so the cold case was not
-repeated. The box asks for a 200 with the access token, which holds; the
+service's request log has `GET /server_info 200` at 17:11:34. That instance
+was already up. Cold, the same day: the instance-count metric read 0 at 18:18
+and 18:19 UTC (no request since the 18:00 tick's wake ended); the
+`wake_schedules` job was forced at 18:20:03. Cloud Scheduler recorded the
+attempt with an OK status; wake Job execution created 18:20:04, succeeded at
+18:20:57, no retry; its log line `wake .../server_info: HTTP 200` at 18:20:54;
+the service logged `Starting new instance` at 18:20:13 and the request as
+`GET /server_info 200` with a latency of 40.6 s (the code server's startup
+probe passed at 18:20:39, the webserver's at 18:20:54); the instance count
+read 1 from 18:21. The box asks for a 200 with the access token, which holds; the
 access token is now minted by the wake Job, since Cloud Scheduler cannot send
 one to the service.
 
