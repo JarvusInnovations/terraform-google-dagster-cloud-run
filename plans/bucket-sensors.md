@@ -1,11 +1,11 @@
 ---
-status: in-progress
+status: done
+pr: 9
 depends: [optional-cloud-sql]
 specs:
   - specs/module-interface.md
   - specs/deployment-kit.md
-awaits:
-  - "Maintainer decides how the module wakes a deployment behind direct IAP (Notes, step 7)"
+awaits: []
 issues: []
 ---
 
@@ -384,3 +384,11 @@ launch runs in that deployment's Job).
 - Only the one sensor ran: both schedules in the definitions ship off and the
   daemon ran no scheduler (`CloudSchedulerScheduler`), so nothing else fired.
 
+## Follow-ups
+
+- **Deferred, maintainer decision: the bucket sensor wake behind direct IAP.**
+  The push wake works without IAP and is refused behind direct IAP, where a
+  consumer must still add its own relay. The three options are in Notes,
+  step 7. No issue is filed yet. The plan closes with this open because
+  everything it set out to build is built and measured; the decision is new
+  scope for a plan of its own.
