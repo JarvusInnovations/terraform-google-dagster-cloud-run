@@ -93,7 +93,7 @@ spec sections; neither needs the other to work.
 - [x] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
 - [x] Changing a schedule's cron in Python and re-running export then plan replaces only that schedule's job
 - [x] Real apply: a schedule fires on time from zero, with a native tick and run in the UI
-- [ ] Real apply: the UI toggle stops the schedule at once and pauses its job; switching it back resumes both
+- [x] Real apply: the UI toggle stops the schedule at once and pauses its job; switching it back resumes both
 - [ ] Real apply behind IAP: a `wake_schedules` job gets a 200 with the access token
 - [x] README states the cost per tick and the Dagster-upgrade rule
 
@@ -363,3 +363,51 @@ off. Nothing applied; plans are read-only against the real state.
   from this feature: one apply and one forced run would settle the box. Closest
   evidence so far: the tick's own wake, the same token form minted by the run
   identity, gets HTTP 200 through this IAP every hour.
+
+### Live checks after the fix (measured 2026-12-13)
+
+The same consumer deployment behind IAP, now on 3d90553 (the tick Job on the
+image carrying the fixed kit). GraphQL through IAP as a dedicated, keyless
+checks service account impersonated by the operator (a person's own token is
+refused); times UTC.
+
+- **Toggle through GraphQL** (`stopRunningSchedule` / `startSchedule`, the
+  mutations the UI calls, Dagster 1.13.31). At 16:47:14 the schedule was
+  RUNNING and its job ENABLED; after the stop (16:47:22) STOPPED and PAUSED;
+  after the start (16:47:32) RUNNING and ENABLED. Each change was there on the
+  read straight after the mutation: the class pauses or resumes in the same
+  request.
+- **The fix, live.** Stopped the schedule (job PAUSED), resumed its Cloud
+  Scheduler job by hand through the Cloud Scheduler API (ENABLED with the
+  schedule off: the state a replacement job is now created in), and forced
+  one run of that job at 16:47:54. The tick logged `schedule ... is off;
+  firing nothing and pausing its jobs` and `jobs paused: [<the job>]`, exited
+  0, and wrote no tick or run; the job read PAUSED at 16:48:34. Starting the
+  schedule again: RUNNING and ENABLED.
+- **On the new tick image** the 17:00 cron time fired: one SUCCESS tick, one
+  run, which succeeded (17:01:13 to 17:01:20); the tick logged the launch and
+  `woke .../server_info: HTTP 200`.
+- **`wake_schedules` behind IAP: the 3502178 design cannot work.** Applying it
+  to that deployment's existing wake job failed: Cloud Scheduler answered
+  `400 Invalid url for HttpRequest.oauth_token. The hostname in the url must
+  end with ".googleapis.com"`. Cloud Scheduler attaches an access token only to
+  a Google API host, so it can never send one to a `run.app` URL. The rest of
+  that apply succeeded; the wake job kept its OIDC token (and IAP's 401).
+  Fix (maintainer decision, ee3ef30 and 66ccd3b): behind IAP the job runs a
+  small wake Cloud Run Job, `<name_prefix>-wake`, through the Cloud Run Admin
+  API with an access token (as the tick Jobs are run). That Job runs the
+  webserver image with an inline, standard-library-only `python3` command:
+  access token from the metadata server with the `openid` and
+  `userinfo.email` scopes (what the tick's wake gets through google-auth, and
+  which IAP admits), `GET /server_info`, exit non-zero on a non-2xx, three
+  task retries. It runs as the existing wake account; the only new grant is
+  `roles/run.invoker` on that one Job for the same account. The scheduler job
+  keeps its address and name. Without IAP nothing changes: offline plans of
+  `ondemand-no-sql` with `wake_schedules` before and after are identical (26
+  resource changes, same values). `tofu test` 50 passed at root (the IAP case
+  asserts the Job, the grant and the Admin API target; the no-IAP case asserts
+  the unchanged GET, the OIDC token and no Job), 2 in the example; `tofu
+  validate` at root and in all four examples; kit `uv run pytest` 85 passed.
+  The script was run in a kit webserver image to check that it parses and
+  fails non-zero without a metadata server; the live 200 is still to be
+  measured, so the box stays open.

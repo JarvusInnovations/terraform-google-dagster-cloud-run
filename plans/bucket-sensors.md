@@ -307,3 +307,17 @@ Same consumer deployment behind direct IAP, pinned to aac6e3b (Dagster
   deployment with `iap_allowed_domain = null`, one sensor, let the service
   reach zero, drop a file, and read the wake subscription's
   `push_request_count` (expect `success`) and the instance count.
+
+### Events while a sensor is off (measured 2026-12-13)
+
+Same deployment, Dagster 1.13.31, through GraphQL as the checks account. The
+sensor was stopped (`stopSensor`) at 16:49:02 UTC; two test objects were
+uploaded at 16:49:05. The pull subscription held 2 undelivered messages from
+16:51 on and the sensor wrote no tick after 16:48:43. Started again
+(`startSensor`) at 16:52:10: the first tick, at 16:52:15, launched both runs,
+one per object, run keys `<object>#<generation>`, both succeeded, and the
+subscription read 0 by 16:54. So a sensor switched back on runs the backlog it
+missed, as read from the code: nothing pulls while it is stopped, the pull
+subscription keeps unacknowledged events for 7 days (`message_retention_duration`
+604800 s, no expiration), and each tick takes up to 100. Not measured: a
+backlog older than the retention, which Pub/Sub drops.
