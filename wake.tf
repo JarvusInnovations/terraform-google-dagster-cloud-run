@@ -105,7 +105,7 @@ resource "google_cloud_run_v2_job" "wake" {
 
   deletion_protection = false
 
-  labels = local.common_labels
+  labels = local.job_labels_webserver
 
   template {
     template {

@@ -86,7 +86,7 @@ resource "google_cloud_run_v2_job" "schedule_tick" {
 
   deletion_protection = false
 
-  labels = local.common_labels
+  labels = local.job_labels_code_server[each.key]
 
   template {
     template {

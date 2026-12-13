@@ -466,7 +466,19 @@ resource that carries each image, or the next plan moves the rest:
 | `daemon_image` | the daemon container |
 | `code_locations[<key>].image` | that location's code server; its run-worker Job; with `schedules`, its tick Job `<name_prefix>-tick-<key>`. Both Jobs also set `DAGSTER_CURRENT_IMAGE` to it |
 
-The output `cloud_run_jobs_by_image` lists those Jobs by image input.
+Every one of those Jobs is labelled, so a workflow finds them with a label filter
+instead of a list of names: `dagster-deployment=<name_prefix>`,
+`dagster-image=webserver` or `code-server`, and on code-server Jobs
+`dagster-code-location=<key>`. For example, the Jobs to move to a new image of
+location `pipeline`:
+
+```sh
+gcloud run jobs list --region "$REGION" --project "$PROJECT" --format='value(name)' \
+  --filter='metadata.labels.dagster-deployment=<name_prefix> AND metadata.labels.dagster-image=code-server AND metadata.labels.dagster-code-location=pipeline'
+```
+
+The output `cloud_run_jobs_by_image` lists the same Jobs by image input, for
+grants made per Job.
 
 ## Upgrading: moved resources
 

@@ -212,6 +212,16 @@ run "split_creates_them_for_the_named_location" {
     )
     error_message = "Split creates a tick Job only for the location that has schedules, and its jobs run that Job."
   }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_job.run_worker["pipeline"].labels["dagster-code-location"] == "pipeline" &&
+      google_cloud_run_v2_job.run_worker["reports"].labels["dagster-code-location"] == "reports" &&
+      google_cloud_run_v2_job.schedule_tick["reports"].labels["dagster-code-location"] == "reports" &&
+      google_cloud_run_v2_job.schedule_tick["reports"].labels["dagster-image"] == "code-server"
+    )
+    error_message = "With two code locations each job's labels name its own location, so a roll of one location's image finds only its jobs."
+  }
 }
 
 run "two_entries_are_independent" {
@@ -359,6 +369,22 @@ run "iap_wake_schedules_run_a_wake_job_through_the_admin_api" {
       output.cloud_run_jobs_by_image.code_locations == { pipeline = ["dagster-run-worker-pipeline", "dagster-tick-pipeline"] }
     )
     error_message = "cloud_run_jobs_by_image lists the wake Job under webserver_image and each location's run-worker and tick Jobs under its key."
+  }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_job.wake[0].labels["dagster-deployment"] == "dagster" &&
+      google_cloud_run_v2_job.wake[0].labels["dagster-image"] == "webserver" &&
+      !contains(keys(google_cloud_run_v2_job.wake[0].labels), "dagster-code-location") &&
+      google_cloud_run_v2_job.wake[0].labels["component"] == "dagster" &&
+      google_cloud_run_v2_job.schedule_tick["pipeline"].labels["dagster-deployment"] == "dagster" &&
+      google_cloud_run_v2_job.schedule_tick["pipeline"].labels["dagster-image"] == "code-server" &&
+      google_cloud_run_v2_job.schedule_tick["pipeline"].labels["dagster-code-location"] == "pipeline" &&
+      google_cloud_run_v2_job.run_worker["pipeline"].labels["dagster-deployment"] == "dagster" &&
+      google_cloud_run_v2_job.run_worker["pipeline"].labels["dagster-image"] == "code-server" &&
+      google_cloud_run_v2_job.run_worker["pipeline"].labels["dagster-code-location"] == "pipeline"
+    )
+    error_message = "Every job that runs an image is labelled with the deployment (name_prefix), the image it runs and, for code-server jobs, the code location."
   }
 
   assert {

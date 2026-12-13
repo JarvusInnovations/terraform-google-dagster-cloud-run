@@ -11,7 +11,7 @@ resource "google_cloud_run_v2_job" "run_worker" {
   # Allow replacement during development
   deletion_protection = false
 
-  labels = local.common_labels
+  labels = local.job_labels_code_server[each.key]
 
   template {
     template {
