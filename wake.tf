@@ -28,13 +28,15 @@
 # webserver image with an inline, standard-library-only Python command, so it
 # needs no kit file. A non-2xx answer fails the task, and the Job's own retries
 # try again (the Admin API acknowledges once the execution exists, so Cloud
-# Scheduler's retry cannot see how the wake ended). (Bucket sensors' Pub/Sub wake
-# pushes can carry only an OIDC token, so behind IAP they are still refused.)
+# Scheduler's retry cannot see how the wake ended). Bucket sensors' Pub/Sub wake
+# pushes can carry only an OIDC token, so behind IAP they are replaced by a
+# relay through Eventarc and Workflows (bucket_sensors.tf).
 # Mode/daemon checks are preconditions on google_service_account.dagster.
 
 locals {
   # The invoker account serves both wake carriers: Cloud Scheduler jobs
-  # (wake_schedules) and bucket sensors' push subscriptions (bucket_sensors.tf).
+  # (wake_schedules) and bucket sensors' push subscriptions, or their relay
+  # behind IAP (bucket_sensors.tf).
   # Its addresses stay count-indexed [0] whichever feature turns it on, and its
   # description is left as first released so existing deployments see no diff.
   wakes_enabled = length(var.wake_schedules) > 0 || local.bucket_sensor_wakes_enabled
