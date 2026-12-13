@@ -94,7 +94,7 @@ spec sections; neither needs the other to work.
 - [x] Changing a schedule's cron in Python and re-running export then plan replaces only that schedule's job
 - [x] Real apply: a schedule fires on time from zero, with a native tick and run in the UI
 - [x] Real apply: the UI toggle stops the schedule at once and pauses its job; switching it back resumes both
-- [ ] Real apply behind IAP: a `wake_schedules` job gets a 200 with the access token
+- [x] Real apply behind IAP: a `wake_schedules` job gets a 200 with the access token
 - [x] README states the cost per tick and the Dagster-upgrade rule
 
 ## Risks / unknowns
@@ -411,3 +411,25 @@ refused); times UTC.
   The script was run in a kit webserver image to check that it parses and
   fails non-zero without a metadata server; the live 200 is still to be
   measured, so the box stays open.
+
+### The wake Job behind IAP, live (measured 2026-12-13)
+
+Applied at 4a02a1e to the same deployment: the wake Job and its runner grant
+created, the existing `wake_schedules` job changed in place (POST to the
+Admin API, `oauth_token` with the cloud-platform scope; no rename). One
+forced run of that Cloud Scheduler job at 17:11:25 UTC: attempt recorded with
+an empty (OK) status; one wake Job execution, created 17:11:26, succeeded at
+17:11:37 with no retry; its log line `wake .../server_info: HTTP 200`; the
+service's request log has `GET /server_info 200` at 17:11:34. The instance
+was already up (instance count 1 before the run), so this proves the token
+passes IAP and the request is answered, not a cold start; the service did not
+reach zero in the following fifteen minutes, so the cold case was not
+repeated. The box asks for a 200 with the access token, which holds; the
+access token is now minted by the wake Job, since Cloud Scheduler cannot send
+one to the service.
+
+Image rolls outside Terraform: each later plan after a deploy workflow's roll
+showed the tick Job and the wake Job moving to the rolled digests, because
+the workflow moved only the service and the run-worker Job. The README now
+lists which resources carry each image, and the `cloud_run_jobs_by_image`
+output names the Jobs a roll must also move.

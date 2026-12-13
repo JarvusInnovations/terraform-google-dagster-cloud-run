@@ -82,7 +82,7 @@ Out of scope:
 - [x] Existing examples plan with no resource address changed
 - [x] `kit` unit tests pass without Google credentials
 - [x] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
-- [ ] Adding a second sensor in Python and re-running export then plan adds only that sensor's resources; removing it plans only their destruction
+- [x] Adding a second sensor in Python and re-running export then plan adds only that sensor's resources; removing it plans only their destruction
 - [x] Real apply: file lands, cold instance wakes, one run launches, instance scales back to zero (behind direct IAP, with the consumer's relay as the wake: Notes, step 7)
 - [ ] Real apply without IAP: the module's own push wake brings up a cold instance
 - [x] Real apply: the same event delivered twice launches one run
@@ -321,3 +321,25 @@ missed, as read from the code: nothing pulls while it is stopped, the pull
 subscription keeps unacknowledged events for 7 days (`message_retention_duration`
 604800 s, no expiration), and each tick takes up to 100. Not measured: a
 backlog older than the retention, which Pub/Sub drops.
+
+### A second sensor added and removed with real applies (measured 2026-12-13)
+
+Same deployment behind IAP, module at 4a02a1e. A second `bucket_sensor` on the
+same bucket with a prefix was declared in Python, exported, planned and
+applied: 7 created (the module's six resources keyed by the new name, and the
+consumer's own relay trigger for it), the service changed in place by exactly
+one env var (the new sensor's subscription), nothing keyed by the first sensor
+touched; the rest of the plan was image-roll effects only (below). One object
+under the new prefix started one run from the new sensor, as expected, and
+also one from the first sensor, which watches the whole bucket; both runs
+succeeded with the same run key, each tagged with its own sensor. Then the
+sensor was removed in Python, exported (the file equal to the one before the
+add) and applied: the same 7 destroyed, the one env var removed, nothing
+shared destroyed (wake account, relay workflow, bucket, APIs stay), nothing
+keyed by the first sensor touched. An object afterwards started exactly one
+run, from the first sensor; the second sensor was gone from the definitions.
+
+Plan noise worth knowing: after a roll by the consumer's deploy workflow,
+every plan also showed `client`/`client_version` leaving the service and the
+run-worker Job (set by `gcloud`), and the tick Job and the wake Job moving to
+the rolled images, which that workflow did not move.
