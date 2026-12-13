@@ -41,8 +41,34 @@ examples/
 └── private-proxy/           # split, private ingress behind a proxying service
 tests/                       # offline `tofu test` suites (mocked providers)
 kit/                         # deployment kit (incl. bucket_sensor.py + tests/) — see specs/deployment-kit.md
+.github/workflows/deploy.yml # reusable deploy workflow, called from a consumer's repo
+.github/actions/             # build, roll, export-check: the pieces deploy.yml is made of
 specs/  plans/               # specops
 ```
+
+## Deploy workflow and actions
+
+The repo ships the deploy half as well as the infrastructure half, under the same
+tag, because the two break together: the workflow finds resources by labels and
+names the module creates.
+
+- `.github/workflows/deploy.yml` is a **reusable workflow** (`workflow_call`). A
+  consumer's own short workflow calls it on a merge with the project, region,
+  image repository, instance `name_prefix`, Containerfile path, build context and
+  the two `deploy_identity` outputs. It logs in without a key, builds the images,
+  rolls the service and every Job found by the `dagster-deployment`,
+  `dagster-image` and `dagster-code-location` labels to them by digest, verifies,
+  and reports on the merged pull request. Dispatched with an older commit it
+  rolls back, reusing that commit's images when the registry still has them. It
+  never runs `tofu` and never reads a secret.
+- Three **composite actions** it is built from, usable alone by a consumer with a
+  different pipeline shape: `build`, `roll`, and `export-check`, which runs the
+  kit's schedule and bucket sensor exports on a pull request and fails when the
+  committed `*.auto.tfvars.json` differs from a fresh export.
+- A consumer pins the workflow and the module at the same tag. The workflow
+  fails before it changes anything when the labels it needs are missing (a
+  module older than the workflow).
+- The workflow's script has unit tests that run in CI without Google credentials.
 
 ## Provider posture
 
@@ -72,4 +98,6 @@ credentials are available. A release is a semver tag on `main`.
 - Kubernetes/GKE deployment (Dagster's Helm chart owns that)
 - Dagster+ / Dagster Cloud hybrid agents
 - Managing the contents of Dagster images (the kit provides templates; consumers own
-  their images and CI)
+  their images). The deploy workflow builds and rolls whatever the consumer's
+  Containerfile produces
+- Applying Terraform from CI

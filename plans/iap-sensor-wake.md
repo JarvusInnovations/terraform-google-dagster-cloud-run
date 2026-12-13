@@ -30,13 +30,12 @@ Out of scope: sensors on sources other than a bucket.
 
 ## Implements
 
-To be written first: an amendment to "Wakes behind IAP" in
-[specs/module-interface.md](../specs/module-interface.md) covering bucket
-sensors.
+[specs/module-interface.md](../specs/module-interface.md): "Bucket event
+sensors", the paragraph "Behind IAP the wake is a relay, not a push".
 
 ## Approach
 
-1. Spec change.
+1. Spec change: done with this plan, in the pull request that added it.
 2. Offline: with IAP on, the push wake subscription is not created and the
    relay is; with IAP off, every existing address is unchanged.
 3. Real apply on a deployment behind IAP: remove the consumer's relay, apply,

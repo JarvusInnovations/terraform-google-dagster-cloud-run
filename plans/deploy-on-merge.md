@@ -49,18 +49,15 @@ Out of scope:
 
 ## Implements
 
-To be written first, as this plan's opening commit:
-
-- [specs/module-interface.md](../specs/module-interface.md): a new "Deploy
-  identity (`deploy_identity`)" section, and an amendment to "Images" for
-  images a deploy workflow moves. This touches the principle
-  "Terraform is the image mover"; the spec change says when each holds.
-- [specs/architecture.md](../specs/architecture.md): the repo ships a reusable
-  workflow, versioned by the same tag as the module.
+- [specs/module-interface.md](../specs/module-interface.md): "Deploy identity
+  (`deploy_identity`)" and "Images a deploy workflow moves
+  (`images_from = "live"`)".
+- [specs/architecture.md](../specs/architecture.md): "Deploy workflow and
+  actions".
 
 ## Approach
 
-1. **Spec change** for the two sections above.
+1. **Spec change**: done with this plan, in the pull request that added it.
 2. **The image question first**, since it decides the rest: prove offline and
    then on a real deployment that with the new input a plan after a roll shows
    no image change on the service or any Job, and that without it nothing in
