@@ -52,6 +52,38 @@ jobs:
         working-directory: kit
         run: uv run --locked pytest
 
+      # What the export-check action does inside the code-server image, run here with the
+      # kit's own environment against the example's definitions: a committed map that
+      # matches a fresh export passes, and a stale one fails.
+      - name: Export check against examples/ondemand-no-sql
+        working-directory: kit
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/exports" && mkdir -p "$out"
+          ex=../examples/ondemand-no-sql
+          PYTHONPATH="$ex:." uv run --locked python -m cloud_scheduler export \
+            --module my_pipeline.definitions --code-location pipeline --out "$out/schedules.json"
+          PYTHONPATH="$ex:." uv run --locked python -m bucket_sensor export \
+            --module my_pipeline.definitions --code-location pipeline --out "$out/sensors.json"
+          check=../.github/scripts/dagster_deploy.py
+          python3 "$check" compare-export --committed "$ex/schedules.auto.tfvars.json" --fresh "$out/schedules.json"
+          python3 "$check" compare-export --committed "$ex/bucket_sensors.auto.tfvars.json" --fresh "$out/sensors.json"
+          jq '.schedules |= with_entries(.value.crons = ["0 7 * * *"])' "$ex/schedules.auto.tfvars.json" > "$out/stale.json"
+          if python3 "$check" compare-export --committed "$out/stale.json" --fresh "$out/schedules.json"; then
+            echo "::error::A stale schedules map passed the export check"
+            exit 1
+          fi
+
+  deploy-script:
+    name: Deploy script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Standard library only, so the runner's python3 is enough.
+      - name: Deploy workflow script unit tests (gcloud and Dagster faked, no credentials)
+        run: python3 -m unittest discover -s .github/scripts -v
+
   plan-checks:
     name: Offline plan checks
     runs-on: ubuntu-latest
