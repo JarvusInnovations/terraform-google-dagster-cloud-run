@@ -41,6 +41,122 @@ uses: host `${CODE_SERVER_HOST_<UPPERCASED_KEY>}`, port 3030. This is the consum
 side of the [workspace coupling rule](module-interface.md#workspace-coupling-rule) —
 the kit and the module derive from one key so they cannot drift apart silently.
 
+## Bucket sensors
+
+One importable Python file, `kit/bucket_sensor.py`, that the consumer copies into
+(or vendors beside) their code location, with two parts.
+
+**The decorator.** `bucket_sensor(bucket=..., prefix=None, event_types=None,
+bucket_project=None, job=...)` builds a normal Dagster sensor and records its
+bucket, prefix, event types and (when the bucket is in another project) bucket
+project on the definition as metadata. This is the only place a bucket sensor is
+declared ([`bucket_sensors`](module-interface.md#bucket-event-sensors-bucket_sensors)).
+It rejects at definition time a sensor name the module would reject (1–63
+characters: a lowercase letter, then lowercase letters, digits or underscores)
+and unknown event types. The sensor's default status is `RUNNING`, so deploying
+it is enough to turn it on; the consumer may pass another. At evaluation it:
+
+- reads the subscription path from
+  `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_SENSOR_NAME>` and fails loudly,
+  naming the variable, when it is unset. With the variable
+  `DAGSTER_BUCKET_SENSOR_POLL=1` set instead (local development, no Pub/Sub) it
+  lists the bucket under the prefix and keeps a cursor of the newest update time
+  seen; polling only sees new and rewritten objects, never deletions;
+- pulls a bounded batch, calls the decorated function once per object event with
+  the bucket, object name, generation and event type, and passes through the run
+  requests it yields, filling `run_key` from object name and generation when the
+  function leaves it unset;
+- acknowledges only after the function has handled the whole batch without error;
+  on error it hands the batch back at once (ack deadline 0) and fails the tick.
+  Messages that are not object events, or of a type the sensor does not handle,
+  are acknowledged and dropped. Events other than `OBJECT_FINALIZE` add their
+  type to the default `run_key`, so a deletion does not collide with the
+  creation of the same generation.
+
+**The export.** `python -m bucket_sensor export --module <definitions module>
+--code-location <key> --out bucket_sensors.auto.tfvars.json` loads the definitions,
+collects every bucket sensor (recognised by its metadata, so the file may be
+copied under any module path), and writes the module's `bucket_sensors` map as
+JSON, sorted and with unset fields omitted, so an unchanged set of sensors writes
+an identical file. The definitions module must hold exactly one module-level
+`Definitions` object. It exits non-zero, leaving any previous file untouched,
+when the definitions fail to import or load or two sensors share a name. It runs in the
+deploy pipeline from the code-server image just built, before `tofu apply`; the
+kit README and each example's deploy walk-through show the two commands together.
+
+Both depend on `dagster` and `google-cloud-pubsub` only (`google-cloud-storage` for
+the polling fallback), and are covered by unit tests (`kit/tests/`, run with
+`uv run pytest` from `kit/`) that fake both clients and run without Google
+credentials or network.
+
+## Schedules on Cloud Scheduler
+
+One importable Python file, `kit/cloud_scheduler.py`, that the consumer copies
+into (or vendors beside) their code location, with three parts. The consumer's
+schedules stay plain Dagster schedules
+([`schedules`](module-interface.md#schedules-fired-by-cloud-scheduler-schedules)).
+
+**The scheduler class.** `CloudSchedulerScheduler`, named under `scheduler:` in
+`dagster.yaml` (the kit's template does so behind one switch). Because it is not
+Dagster's default class, Dagster expects no scheduler daemon. Its start, stop and
+reset record state through the base class, unchanged, and then pause or resume
+the schedule's Cloud Scheduler jobs, found by the name the module gives them. A
+failure to reach Cloud Scheduler is logged and never fails the toggle: the stored
+state is the truth and the tick process obeys it.
+
+**The tick.** `python -m cloud_scheduler tick --module <definitions module>
+--code-location <key> --schedule <name>` is what the tick Job runs. The code
+location key is required because Dagster files tick history and schedule state
+under the location's name, so the tick must use the name the webserver uses. It loads the instance and, from its
+own image, the code location; refuses to run when the instance's scheduler is not
+`CloudSchedulerScheduler`; when the schedule is off fires nothing, pauses the
+schedule's Cloud Scheduler jobs through the class (the module creates every job
+enabled; a failure to reach Cloud Scheduler is logged and never fails the tick),
+and exits zero; and otherwise calls Dagster's own per-schedule launch function, which writes
+the tick and submits the run. It exits non-zero when the evaluation fails, and
+the tick Job's own task retries are the recovery (Cloud Scheduler only starts
+the Job and never sees how the tick ended); the class sets Dagster's tick retry
+count above its default of zero (5 unless configured), since with zero a retry
+would not evaluate the failed tick again. A schedule that is on by default and
+has never been toggled has no stored state yet; the tick creates that state
+starting at the latest cron time, so the first tick after a deploy fires. When the instance's run coordinator is
+the queued one (Dagster's default when `dagster.yaml` names none) and a wake URL is set in its environment, it ends by requesting
+that URL so a daemon comes up to start the run, but only when a run is waiting
+for one: a run this tick just submitted, or a run of this schedule (Dagster's
+own `dagster/schedule_name` tag, in this code location) still `QUEUED`. The
+second case is a retry whose first attempt queued the run and then failed at
+the wake: the retry is deduplicated and submits nothing, yet the run still
+needs a daemon. A tick that evaluated to a skip, or found its cron time already
+fired with nothing left in the queue, wakes nothing. A failed wake request
+fails the tick, so the tick Job's retry tries the wake again.
+
+**The export.** `python -m cloud_scheduler export --module <definitions module>
+--code-location <key> --out schedules.auto.tfvars.json` loads the definitions and
+writes the module's `schedules` map as JSON, one entry per schedule, sorted, so an
+unchanged set of schedules writes an identical file. For each schedule it writes:
+
+- `crons`: the schedule's cron string, or each of them when it has several. A
+  standard five-field expression passes through unchanged. The macros Dagster accepts
+  (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`,
+  `@annually`) are written out as five fields.
+  Anything Cloud Scheduler cannot run as written (a seconds field, `L` or `#`,
+  a schedule whose times come from a function rather than a cron string) fails the export,
+  naming the schedule; nothing is silently skipped.
+- `time_zone`: the schedule's `execution_timezone`, or `Etc/UTC` when unset.
+
+It writes no starting state: every job starts enabled, and the tick pauses the
+jobs of a schedule that is off.
+
+Like the bucket sensor export it exits non-zero, leaving any previous file
+untouched, when the definitions fail to import or load, and it runs in the deploy
+pipeline from the code-server image just built, before `tofu apply`.
+
+The class and the tick use Dagster APIs that carry no stability promise. The kit's
+tests therefore run them against a real local Dagster instance, not a fake, on the
+Dagster version the kit's lock file pins, and the README says an upgrade of Dagster
+means running those tests first. They need no Google credentials or network; the
+Cloud Scheduler client is faked.
+
 ## Validation posture
 
 Kit templates are exercised by the examples: each example's README walks from

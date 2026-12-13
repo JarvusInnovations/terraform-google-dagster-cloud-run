@@ -151,22 +151,245 @@ wake_schedules  = ["55 5 * * *", "55 17 * * *"] # for schedules at 6:00 and 18:0
 wake_time_zone  = "America/New_York"
 ```
 
-Each cron string becomes a Cloud Scheduler HTTP job that sends a `GET` to the
-webserver's `/server_info` (under `path_prefix`) with an OIDC token for a
-dedicated invoker service account (`wake_service_account_email` output). That
-account holds only `roles/run.invoker` on the service, plus
-`roles/iap.httpsResourceAccessor` when IAP is on, so waking works with every
-ingress posture. Offsets are yours: the module does not read your Dagster
+Each cron string becomes a Cloud Scheduler job, run as a dedicated invoker
+service account (`wake_service_account_email` output). That account holds only
+`roles/run.invoker` on the service, plus `roles/iap.httpsResourceAccessor`
+when IAP is on. Without IAP the job sends a `GET` to the webserver's
+`/server_info` (under `path_prefix`) with an OIDC token. With
+`iap_allowed_domain` set that cannot work: IAP accepts a service account's OIDC
+token only when its audience is an OAuth client ID, which Google's managed IAP
+client does not provide, and Cloud Scheduler attaches an access token only to a
+`*.googleapis.com` URL. So behind IAP the job runs a small wake Cloud Run Job,
+`<name_prefix>-wake`, through the Cloud Run Admin API, and that Job makes the
+`GET` with an access token of the same account (scopes `openid` and
+`userinfo.email`). The Job runs your webserver image with an inline Python
+command (standard library only; the image needs `python3` on its `PATH`, as any
+Dagster image has) and retries a failed wake up to three times; the account
+also gets `roles/run.invoker` on that one Job. Offsets are yours: the module does not read your Dagster
 schedules. Enable `cloudscheduler.googleapis.com` first, and note that the
 identity running `tofu apply` needs `iam.serviceAccounts.actAs` on the
 invoker account. `wake_schedules` fails at plan time outside `on-demand` or
 with the daemon off.
+
+To fire Dagster schedules with no instance up at all, use `schedules`
+(below) instead; `wake_schedules` stays for wakes that serve no Dagster
+schedule.
 
 An idle daemon polls its storage continuously (the run queue, schedule and
 sensor ticks). With request-priced storage such as object storage, an
 instance that never scales to zero turns that polling into a steady bill, so
 run object-storage instances `on-demand` and let them scale to zero between
 wakes.
+
+### Schedules on Cloud Scheduler
+
+A Dagster schedule can fire from Cloud Scheduler with no daemon and, in
+`on-demand`, with the instance at zero. It stays an ordinary Dagster schedule:
+the tick and the run are written as the daemon writes them, the UI shows its
+history and next tick, and the UI toggle switches it on and off. It works the
+same in every mode.
+
+**Declare it once, in Python**, as any Dagster schedule. **Export it at deploy
+time** from the code-server image you just built, with the kit's
+[`kit/cloud_scheduler.py`](kit/cloud_scheduler.py) copied to your build
+context root:
+
+```sh
+docker run --rm -v "$PWD:/out" -w /opt/dagster <code-server-image> \
+  python -m cloud_scheduler export --module my_pipeline.definitions \
+  --code-location pipeline --out /out/schedules.auto.tfvars.json
+tofu apply ...
+```
+
+and pass it through your root module (`schedules = var.schedules`), as
+[`examples/ondemand-no-sql`](examples/ondemand-no-sql/) does. The file is
+generated, like `bucket_sensors.auto.tfvars.json`: never edit it. Adding a
+schedule and deploying creates its jobs, changing its cron replaces only that
+cron's job, removing it destroys them. Macros such as `@daily` are written out
+as five fields; a cron Cloud Scheduler cannot run fails the export.
+
+**Turn on the switch in `dagster.yaml`**: uncomment the `scheduler:` block of
+[`kit/dagster.yaml.tmpl`](kit/dagster.yaml.tmpl) (the kit's
+`CloudSchedulerScheduler`, with your `name_prefix`). Dagster then expects no
+scheduler daemon. Without it the tick refuses to run, because the daemon would
+fire every tick a second time.
+
+**What the module creates.** Per code location with schedules, a **tick Job**
+`<name_prefix>-tick-<location>`: a Cloud Run Job on the code-server image,
+running as that location's run-worker service account with the run worker's
+environment and storage access, whose command is
+`python -m cloud_scheduler tick --module <module_name>`. Per cron of each
+schedule, keyed by name and cron, a Cloud Scheduler job
+`<name_prefix>-schedule-<schedule>-<8 hex of sha1(cron)>` that `POST`s the
+Cloud Run Admin API's `jobs/<tick Job>:run` with
+`--code-location <location> --schedule <name>` as argument overrides. Since
+the call goes to a Google API, it is the same in every ingress posture and
+never meets IAP. The tick loads the definitions from its own image, fires
+that one schedule through Dagster's own per-schedule function, and exits.
+Every job starts enabled, whatever the schedule's default status: a tick that
+finds its schedule off fires nothing and pauses the schedule's jobs, so a
+schedule that ships off costs one empty tick, and a cron changed while it is
+switched on keeps firing. Afterwards the UI toggle pauses and resumes them.
+
+**Rights**, each as narrow as IAM allows:
+
+- A dedicated invoker account (`schedule_invoker_service_account_email`) holds
+  `roles/run.jobsExecutorWithOverrides` on the tick Jobs only. Plain
+  `roles/run.invoker` cannot pass argument overrides
+  (`run.jobs.runWithOverrides`); this role adds only that and cancelling an
+  execution.
+- The primary service account (the webserver's) and each run-worker account
+  with schedules (the tick's) get a custom project role,
+  `<name_prefix>_schedule_toggle`, with only `cloudscheduler.jobs.get`,
+  `list`, `pause` and `enable` (resume), so the UI toggle, and a tick that
+  finds its schedule off, pause a stopped schedule's jobs. Cloud Scheduler has
+  no per-job IAM, so this is project-wide. Creating it needs
+  `iam.roles.create`; where that is not allowed, set
+  `schedule_pause_role = false`: the toggle still works, since the tick reads
+  it, but a stopped schedule's jobs keep starting ticks that do nothing.
+- Each run-worker account with schedules gets
+  `roles/run.jobsExecutorWithOverrides` on its own run-worker Job, so that
+  with Dagster's default run coordinator the tick can launch the run itself.
+- In `on-demand` with the daemon sidecar, the run-worker account may invoke
+  the webserver (and pass IAP when it is on): with the queued run coordinator
+  the tick ends by waking the instance (an ID token, or an access token behind
+  IAP) so its daemon starts the queued run.
+
+With `ondemand_daemon = "none"`, `dagster.yaml` must use Dagster's default run
+coordinator: nothing would start a queued run. The module cannot read
+`dagster.yaml` to fail the plan, so it tells the tick Job, and the tick
+refuses to fire on the queued coordinator, failing every execution loudly.
+
+**Retries.** The Admin API answers as soon as the execution is created, so
+Cloud Scheduler's retries (3) only cover starting it. A tick that fails is
+retried by the Job (3 task retries); the kit's `max_tick_retries` (default 5)
+lets Dagster re-evaluate the failed tick on each. A tick missed past the
+schedule's next cron time is gone: Dagster fires only the latest missed time.
+
+**Upgrading Dagster.** The scheduler class and the tick use Dagster APIs with
+no stability promise. Before upgrading Dagster, run the kit's tests on the new
+version (`uv run pytest` in `kit/`); they run a real local Dagster instance.
+
+Before the first apply: enable `cloudscheduler.googleapis.com`; the identity
+running `tofu apply` needs `iam.serviceAccounts.actAs` on the invoker account
+and, unless `schedule_pause_role = false`, `iam.roles.create`.
+
+**Cost per tick** (estimates: us-central1, Cloud Run jobs at $0.000018 per
+vCPU-second and $0.000002 per GiB-second as above, before any free tier;
+Cloud Scheduler assumed at $0.10 per job a month with 3 free per billing
+account, not re-read for this release). Assumed: the default tick size
+(`schedule_tick_resources`, 1 vCPU / 1 GiB) and about 60 billed seconds per
+tick (container start, importing Dagster and the definitions, the tick).
+Measure yours in the tick Job's execution history.
+
+| What | Estimate |
+| --- | --- |
+| One tick | about $0.0012 (60 s × ($0.000018 + $0.000002)) |
+| A daily schedule (30 ticks a month) | about $0.04 a month, plus its Cloud Scheduler job |
+| An hourly schedule (730 ticks a month) | about $0.88 a month, plus its Cloud Scheduler job |
+| A run the tick launches | the run worker's own cost, unchanged |
+| The instance | nothing: a tick never starts it, except the wake on the queued coordinator in `on-demand` when the tick queued a run (one wake, about $0.022, see below); a tick that skips wakes nothing |
+
+### Bucket sensors
+
+A bucket sensor starts a run when a file lands in a Cloud Storage bucket, with
+nobody opening the UI and no timer. It works in every mode; in `on-demand` the
+bucket's own notification wakes the instance.
+
+**Declare it once, in Python**, with the kit's decorator
+([`kit/bucket_sensor.py`](kit/bucket_sensor.py), copied to your build context
+root beside your package):
+
+```python
+from bucket_sensor import BucketEvent, bucket_sensor
+
+@bucket_sensor(bucket="my-landing-bucket", prefix="incoming/", job=ingest_file)
+def landing_files(context, event: BucketEvent):
+    return dg.RunRequest(run_config=...)  # run_key defaults to "<name>#<generation>"
+```
+
+**Export it at deploy time**, from the code-server image you just built, into
+the directory you run `tofu apply` in:
+
+```sh
+docker run --rm -v "$PWD:/out" -w /opt/dagster <code-server-image> \
+  python -m bucket_sensor export --module my_pipeline.definitions \
+  --code-location pipeline --out /out/bucket_sensors.auto.tfvars.json
+tofu apply ...
+```
+
+and pass it through your root module (`bucket_sensors = var.bucket_sensors`),
+as [`examples/ondemand-no-sql`](examples/ondemand-no-sql/) does.
+`bucket_sensors.auto.tfvars.json` is **generated**: commit it or have the
+pipeline produce it, but never edit it. Adding a sensor in Python and
+deploying creates its resources; removing it destroys them. A deploy that
+skips the export applies the previous file, so sensors never vanish by
+omission, and the export fails (and the deploy with it) when the definitions
+do not import. The export imports your code: definitions that need secrets or
+network at import time fail there, so read those lazily (in resources or at
+run time), or run the export with the same environment shape as the code
+server.
+
+**What the module creates per sensor**, keyed by its name so entries are
+independent: a Pub/Sub topic `<name_prefix>-bs-<name>`; a notification from
+the bucket to it, with `roles/pubsub.publisher` for the Cloud Storage service
+agent of the bucket's project (`bucket_project` in the decorator, default
+`project_id`); a pull subscription that keeps events up to 7 days while the
+instance is down, consumable by the primary service account the code server
+runs as, its path in `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<NAME>` on the code
+server; and, in `on-demand` with the daemon sidecar only, a push subscription
+that wakes the instance. The wake is an unwrapped push (no `Content-Type`) of
+`POST <path_prefix>/graphql?query={__typename}`, a read-only query, with an
+OIDC token from the same invoker account `wake_schedules` uses
+(`wake_service_account_email`). With `ondemand_daemon = "none"` the plan fails:
+nothing would evaluate the sensor.
+
+Before the first apply: enable `pubsub.googleapis.com`; the identity running
+`tofu apply` needs `iam.serviceAccounts.actAs` on the invoker account and
+permission to manage notifications on the bucket (it may be in another
+project; the module manages the notification, never the bucket). In projects
+created before April 2021, Pub/Sub's service agent may also need
+`roles/iam.serviceAccountTokenCreator` to mint the push's OIDC token; a newer
+project needed no grant beyond what the module makes (measured without IAP,
+`plans/bucket-sensors.md`). Grant
+the run worker access to the bucket with `bucket_grants` as usual.
+
+**Delivery is at least once.** A redelivered event yields the same `run_key`,
+so Dagster launches no second run. The sensor acknowledges a batch only after
+your function handled all of it; on an error nothing is acknowledged and the
+events come back. For local development set `DAGSTER_BUCKET_SENSOR_POLL=1`
+and the sensor lists the bucket instead of reading Pub/Sub.
+
+**Trade-offs.**
+
+- *A busy bucket keeps the instance up.* Every event is a request that
+  restarts Cloud Run's idle window. A bucket written to more often than about
+  every 15 minutes holds an `on-demand` instance up all day, which costs about
+  what `consolidated` does (below) plus the daemon's storage polling. Narrow
+  the sensor with `prefix`, and write intermediate files elsewhere.
+- *Acknowledged before the runs are submitted.* The sensor acknowledges when
+  its tick returns; the daemon submits the runs just after. If the instance
+  dies in that gap the events are gone. Rare, but not covered yet.
+- *A cold start can outlast the first push.* The wake allows 600 seconds for
+  a response and retries with backoff for up to 10 minutes; a retry lands on
+  the same single instance, so it does not add a second wake.
+
+**Cost** (estimates: us-central1, Cloud Run instance-based billing at $0.000018
+per vCPU-second and $0.000002 per GiB-second, Pub/Sub at $40 per TiB after the
+first 10 GiB a month, 1 KB minimum per request; [Cloud Run
+pricing](https://cloud.google.com/run/pricing) and [Pub/Sub
+pricing](https://cloud.google.com/pubsub/pricing), read 2026-12-11; before any
+free tier):
+
+| What | Estimate |
+| --- | --- |
+| Pub/Sub, per event (publish, push and pull, ~3 KB billed) | about 10 GiB free covers roughly 3 million events a month; after that about $0.0001 per 1,000 events |
+| One wake of the default no-SQL on-demand instance (1 vCPU / 2 GiB, ~2 min cold start + ~15 min idle window ≈ 1,020 s) | about $0.022 |
+| A file a few times a day (say 4 separate wakes a day, 120 a month) | about $2.70 a month, inside Cloud Run's free tier (240,000 vCPU-seconds, 450,000 GiB-seconds) if nothing else uses it |
+| A bucket busy all day (instance never idles 15 minutes) | about $58 a month (730 h × $0.079/h), the same as running that sizing always on |
+| `split` or `consolidated` | no wake; Pub/Sub only |
+
+Events that arrive while the instance is already up add nothing but Pub/Sub.
 
 ### Running without the daemon
 
@@ -234,6 +457,30 @@ module deliberately has **no** `lifecycle ignore_changes` on images (it would
 silently break Terraform-mediated deploys). The corollary: an apply with stale
 image variables **rolls your deployment back** — always pass current image
 versions, or keep tfvars pins in sync with your latest release.
+
+If something other than `tofu apply` rolls images (a deploy workflow calling
+`gcloud run services update` and `gcloud run jobs update`), it must move every
+resource that carries each image, or the next plan moves the rest:
+
+| Image input | Carried by |
+| --- | --- |
+| `webserver_image` | the webserver container (the single service in `consolidated` / `on-demand`); behind IAP with `wake_schedules`, the wake Job `<name_prefix>-wake` |
+| `daemon_image` | the daemon container |
+| `code_locations[<key>].image` | that location's code server; its run-worker Job; with `schedules`, its tick Job `<name_prefix>-tick-<key>`. Both Jobs also set `DAGSTER_CURRENT_IMAGE` to it |
+
+Every one of those Jobs is labelled, so a workflow finds them with a label filter
+instead of a list of names: `dagster-deployment=<name_prefix>`,
+`dagster-image=webserver` or `code-server`, and on code-server Jobs
+`dagster-code-location=<key>`. For example, the Jobs to move to a new image of
+location `pipeline`:
+
+```sh
+gcloud run jobs list --region "$REGION" --project "$PROJECT" --format='value(name)' \
+  --filter='metadata.labels.dagster-deployment=<name_prefix> AND metadata.labels.dagster-image=code-server AND metadata.labels.dagster-code-location=pipeline'
+```
+
+The output `cloud_run_jobs_by_image` lists the same Jobs by image input, for
+grants made per Job.
 
 ## Upgrading: moved resources
 

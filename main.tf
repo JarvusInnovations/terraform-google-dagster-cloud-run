@@ -12,6 +12,22 @@ locals {
     component  = "dagster"
   })
 
+  # Labels on every Cloud Run Job that runs an image input, so something other than Terraform
+  # (a deploy workflow) can find the jobs to roll with a label filter instead of a list of names:
+  # dagster-deployment is name_prefix (unique per instance in a project), dagster-image is the image
+  # input the job runs, and code-server jobs also carry their code location's key.
+  job_labels_webserver = merge(local.common_labels, {
+    dagster-deployment = var.name_prefix
+    dagster-image      = "webserver"
+  })
+  job_labels_code_server = {
+    for k in keys(var.code_locations) : k => merge(local.common_labels, {
+      dagster-deployment    = var.name_prefix
+      dagster-image         = "code-server"
+      dagster-code-location = k
+    })
+  }
+
   # Deployment topology toggles (see var.deployment_mode)
   is_consolidated = var.deployment_mode == "consolidated"
   is_ondemand     = var.deployment_mode == "on-demand"

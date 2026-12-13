@@ -1,4 +1,5 @@
-# Optional wake-ups for deployment_mode = "on-demand" (var.wake_schedules).
+# Optional wake-ups for deployment_mode = "on-demand" (var.wake_schedules, and
+# the invoker identity bucket sensors' wake pushes use; see bucket_sensors.tf).
 #
 # An on-demand instance runs its daemon sidecar only while the instance is up,
 # so schedules fire only then. Each entry in var.wake_schedules creates a Cloud
@@ -8,13 +9,58 @@
 # daemon ticks through the schedule. The consumer writes each cron already
 # offset; nothing here reads Dagster's schedule definitions.
 #
-# The job authenticates with an OIDC token from a dedicated invoker service
-# account that holds only roles/run.invoker on the webserver Service (and IAP
-# access when IAP is enabled), so it works with every ingress posture.
+# The job authenticates as a dedicated invoker service account that holds only
+# roles/run.invoker on the webserver Service, and IAP access when IAP is on.
+#
+# Without IAP the Cloud Scheduler job GETs /server_info itself with an OIDC
+# token, which Cloud Run checks.
+#
+# With IAP (iap_allowed_domain set) that cannot work: IAP accepts a service
+# account's OIDC token only when its audience is an OAuth client ID, which
+# Google's managed IAP client does not give, and Cloud Scheduler attaches an
+# OAuth access token only to a *.googleapis.com host (the API answers 400
+# "Invalid url for HttpRequest.oauth_token" for any other). So the Cloud
+# Scheduler job instead runs a small wake Cloud Run Job through the Cloud Run
+# Admin API (a googleapis.com host, with an access token, as the schedule tick
+# jobs are fired), and that Job makes the request: a GET of /server_info with an
+# access token of its own identity (the same invoker account) carrying the
+# openid and userinfo.email scopes, which IAP admits. The Job runs the
+# webserver image with an inline, standard-library-only Python command, so it
+# needs no kit file. A non-2xx answer fails the task, and the Job's own retries
+# try again (the Admin API acknowledges once the execution exists, so Cloud
+# Scheduler's retry cannot see how the wake ended). (Bucket sensors' Pub/Sub wake
+# pushes can carry only an OIDC token, so behind IAP they are still refused.)
 # Mode/daemon checks are preconditions on google_service_account.dagster.
 
 locals {
-  wakes_enabled = length(var.wake_schedules) > 0
+  # The invoker account serves both wake carriers: Cloud Scheduler jobs
+  # (wake_schedules) and bucket sensors' push subscriptions (bucket_sensors.tf).
+  # Its addresses stay count-indexed [0] whichever feature turns it on, and its
+  # description is left as first released so existing deployments see no diff.
+  wakes_enabled = length(var.wake_schedules) > 0 || local.bucket_sensor_wakes_enabled
+
+  # Behind IAP, wake_schedules jobs run the wake Job instead of calling the
+  # service (header above).
+  wake_job_enabled = length(var.wake_schedules) > 0 && var.iap_allowed_domain != null
+
+  # The wake Job's command: standard library only, no kit. The access token
+  # comes from the metadata server with the scopes IAP needs, the same token
+  # the schedule tick's wake gets through google-auth.
+  wake_job_script = <<-EOT
+    import json, os, sys, urllib.error, urllib.request
+    md = ("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+          "?scopes=openid,https://www.googleapis.com/auth/userinfo.email")
+    req = urllib.request.Request(md, headers={"Metadata-Flavor": "Google"})
+    token = json.load(urllib.request.urlopen(req, timeout=30))["access_token"]
+    url = os.environ["DAGSTER_WAKE_URL"]
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    try:
+        status = urllib.request.urlopen(req, timeout=300).status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    print("wake " + url + ": HTTP " + str(status), flush=True)
+    sys.exit(0 if 200 <= status < 300 else 1)
+  EOT
 }
 
 resource "google_service_account" "wake" {
@@ -48,6 +94,63 @@ resource "google_iap_web_cloud_run_service_iam_member" "wake_iap" {
   member                 = "serviceAccount:${google_service_account.wake[0].email}"
 }
 
+# The wake Job behind IAP: runs as the invoker account, which IAP admits
+# (wake_iap above), and GETs /server_info with its own access token.
+resource "google_cloud_run_v2_job" "wake" {
+  count = local.wake_job_enabled ? 1 : 0
+
+  name     = "${var.name_prefix}-wake"
+  location = var.region
+  project  = var.project_id
+
+  deletion_protection = false
+
+  labels = local.job_labels_webserver
+
+  template {
+    template {
+      service_account = google_service_account.wake[0].email
+
+      # A failed wake (non-2xx, or no answer) exits non-zero and the task is
+      # retried here; Cloud Scheduler only starts the execution.
+      max_retries = 3
+      timeout     = "600s"
+
+      containers {
+        name    = "wake"
+        image   = var.webserver_image
+        command = ["python3", "-c", local.wake_job_script]
+
+        env {
+          name  = "DAGSTER_WAKE_URL"
+          value = "${local.webserver_service_uri}${var.path_prefix}/server_info"
+        }
+
+        resources {
+          limits = {
+            cpu    = "1"
+            memory = "512Mi"
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [google_iap_web_cloud_run_service_iam_member.wake_iap]
+}
+
+# Cloud Scheduler runs the wake Job as the invoker account: roles/run.invoker
+# on that one Job (run.jobs.run; no argument overrides are sent).
+resource "google_cloud_run_v2_job_iam_member" "wake_job_runner" {
+  count = local.wake_job_enabled ? 1 : 0
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.wake[0].name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.wake[0].email}"
+}
+
 resource "google_cloud_scheduler_job" "wake" {
   # Keyed by the cron string so adding or removing one entry leaves the others.
   for_each = toset(var.wake_schedules)
@@ -63,18 +166,38 @@ resource "google_cloud_scheduler_job" "wake" {
   # answers; allow for it.
   attempt_deadline = "320s"
 
+  # Without IAP: GET the service with an OIDC token. Behind IAP: run the wake
+  # Job through the Cloud Run Admin API with an access token (header above).
   http_target {
-    http_method = "GET"
-    uri         = "${local.webserver_service_uri}${var.path_prefix}/server_info"
+    http_method = local.wake_job_enabled ? "POST" : "GET"
+    uri = (
+      local.wake_job_enabled
+      ? "https://run.googleapis.com/v2/projects/${var.project_id}/locations/${var.region}/jobs/${google_cloud_run_v2_job.wake[0].name}:run"
+      : "${local.webserver_service_uri}${var.path_prefix}/server_info"
+    )
+    headers = local.wake_job_enabled ? { "Content-Type" = "application/json" } : null
+    body    = local.wake_job_enabled ? base64encode("{}") : null
 
-    oidc_token {
-      service_account_email = google_service_account.wake[0].email
-      audience              = local.webserver_service_uri
+    dynamic "oidc_token" {
+      for_each = local.wake_job_enabled ? [] : [1]
+      content {
+        service_account_email = google_service_account.wake[0].email
+        audience              = local.webserver_service_uri
+      }
+    }
+
+    dynamic "oauth_token" {
+      for_each = local.wake_job_enabled ? [1] : []
+      content {
+        service_account_email = google_service_account.wake[0].email
+        scope                 = "https://www.googleapis.com/auth/cloud-platform"
+      }
     }
   }
 
   depends_on = [
     google_cloud_run_v2_service_iam_member.wake_invoker,
     google_iap_web_cloud_run_service_iam_member.wake_iap,
+    google_cloud_run_v2_job_iam_member.wake_job_runner,
   ]
 }

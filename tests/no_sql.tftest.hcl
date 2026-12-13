@@ -211,6 +211,11 @@ run "name_prefix_renames_everything" {
     )
     error_message = "name_prefix must prefix every project-unique name."
   }
+
+  assert {
+    condition     = google_cloud_run_v2_job.run_worker["pipeline"].labels["dagster-deployment"] == "dagster-demo"
+    error_message = "The jobs' dagster-deployment label is name_prefix, so two instances in one project label their jobs apart."
+  }
 }
 
 run "name_prefix_with_sql_renames_secrets" {

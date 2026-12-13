@@ -32,6 +32,26 @@ jobs:
             (cd "$dir" && tofu init -backend=false -input=false && tofu validate)
           done
 
+      - name: Example tests (mocked providers, no credentials)
+        run: |
+          for dir in examples/*/; do
+            [ -d "$dir/tests" ] || continue
+            echo "=== $dir"
+            (cd "$dir" && tofu test)
+          done
+
+  kit:
+    name: Kit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Kit unit tests (Google clients faked, no credentials)
+        working-directory: kit
+        run: uv run --locked pytest
+
   plan-checks:
     name: Offline plan checks
     runs-on: ubuntu-latest
@@ -62,6 +82,9 @@ jobs:
             -var webserver_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-webserver:latest \
             -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest
 
+      # The example's generated bucket sensor reads the Cloud Storage service
+      # agent at plan, which needs real credentials, so it is emptied here; the
+      # example's mocked tofu test plans it instead.
       - name: On-demand no-SQL plan succeeds
         working-directory: examples/ondemand-no-sql
         run: |
@@ -70,7 +93,8 @@ jobs:
             -var project_id=example-project \
             -var webserver_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-webserver:latest \
             -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest \
-            -var 'wake_schedules=["55 5 * * *"]'
+            -var 'wake_schedules=["55 5 * * *"]' \
+            -var 'bucket_sensors={}'
 
       - name: Single-instance modes reject two code locations (precondition)
         working-directory: examples/consolidated-starter

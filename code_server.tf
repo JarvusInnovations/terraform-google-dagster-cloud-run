@@ -71,6 +71,15 @@ resource "google_cloud_run_v2_service" "code_server" {
         }
       }
 
+      # Pull subscriptions of this location's bucket sensors (bucket_sensors.tf)
+      dynamic "env" {
+        for_each = lookup(local.bucket_sensor_env, each.key, {})
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
       # Database connection URL from Secret Manager (includes password); Cloud SQL only
       dynamic "env" {
         for_each = local.postgres_secret_env

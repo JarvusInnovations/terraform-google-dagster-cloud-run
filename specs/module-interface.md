@@ -77,18 +77,197 @@ switching modes never touches it.
 Schedules in `on-demand` fire only while the instance is up. The supported pattern
 for a small number of predictable cron times is to wake the instance shortly before
 each one: an optional `wake_schedules` list of cron strings creates one Cloud
-Scheduler HTTP job per entry that `GET`s the webserver's `/server_info` (under
-`path_prefix`) with an OIDC token from a dedicated invoker service account. The
+Scheduler job per entry that, without IAP, `GET`s the webserver's `/server_info`
+(under `path_prefix`) with an OIDC token from a dedicated invoker service
+account, and behind IAP runs a wake Job that makes that request (below). The
 consumer writes each wake cron already offset (e.g. `"55 5 * * *"` for a 6:00
 schedule); the module does not derive offsets from Dagster schedules. Cloud Run
 keeps an idle instance up for a window (about 15 minutes, not guaranteed), so the
 daemon ticks through the cron time. `wake_schedules` is valid only in `on-demand`
 mode with the daemon sidecar; otherwise it fails at plan time.
 
+#### Schedules fired by Cloud Scheduler (`schedules`)
+
+`wake_schedules` keeps the daemon in charge of schedules and only makes sure an
+instance is up. `schedules` takes the daemon out of it: Cloud Scheduler is the
+clock, a short process fires each tick, and Dagster still shows and controls the
+schedule as its own.
+
+**A schedule is declared once, in the consumer's Python, as an ordinary Dagster
+schedule.** It needs no decorator and no annotation. At deploy time the kit's
+export (see `deployment-kit.md`) loads the code location's definitions and writes
+every schedule it finds to a `schedules.auto.tfvars.json` file, which the same
+`tofu apply` that moves the images then reads. Nobody writes or edits that file:
+adding a schedule to the code and deploying creates its Cloud Scheduler job,
+changing its cron changes the job, and removing it destroys the job.
+
+The module's input is the `schedules` variable that file fills: a map, keyed by
+the Dagster schedule's name, of `{ crons (one or more five-field cron strings),
+time_zone (default "Etc/UTC"), code_location (optional when there is exactly
+one) }`. For each code location that has schedules the
+module creates one **tick Job**: a Cloud Run Job on the code-server image, with
+the run worker's service account, environment and storage access, whose command
+is the kit's tick (see `deployment-kit.md`). For each cron of each entry it
+creates one Cloud Scheduler job, keyed by the schedule name and the cron so
+entries are independent, that runs the tick Job with the code location's key and
+the schedule's name as its arguments, as a dedicated invoker service account that may run that Job and
+nothing else. Because the tick process launches runs itself under the default
+run coordinator, the run worker's service account may also start its own
+run-worker Job. The request goes to the Cloud Run API, so it is the same in every
+ingress posture and never meets IAP.
+
+What stays Dagster's own:
+
+- **The tick.** The tick process calls Dagster's scheduler function for that one
+  schedule, so the tick record, the run, its tags and its scheduled time are
+  written as the daemon writes them, and a tick that already fired is not fired
+  again. Tick history and the next-tick time in the UI are unchanged.
+- **The toggle.** Switching a schedule on or off in the UI records state in
+  Dagster's storage as always. The tick process reads that state and does
+  nothing for a schedule that is off, so the switch takes effect at once. The
+  kit's scheduler class then also pauses or resumes the schedule's Cloud
+  Scheduler jobs, so a schedule that is off costs nothing. Every job the module
+  creates starts enabled, whatever the schedule's default status, because a job
+  created for a new schedule or a changed cron cannot know the stored toggle;
+  afterwards the module ignores the job's pause state, because the toggle owns
+  it. A tick that finds its schedule off fires nothing and pauses the
+  schedule's jobs itself, through the same call the toggle's stop makes, so the
+  stored state is the truth again after at most one empty tick: a schedule that
+  ships off pauses its job on its first tick, and a cron changed while the
+  schedule is on keeps firing. The webserver's service account and the tick's
+  (the run worker's) get the right to pause and resume jobs, and nothing more,
+  for these purposes.
+- **Daemon health.** The consumer's `dagster.yaml` names the kit's scheduler
+  class. Dagster expects a scheduler daemon only for its own default class, so
+  the daemon no longer evaluates schedules and the UI reports nothing missing.
+  The tick process is then the only thing that fires a schedule.
+
+`schedules` behaves the same in every mode
+([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)): the tick
+process loads the code location from its own image and talks to storage, never to
+the code server or the webserver. In `on-demand` it means a schedule fires on time
+from zero with no instance started, and with `ondemand_daemon = "none"` schedules
+work at all. One exception: a deployment on the queued run coordinator needs a
+daemon to start the run the tick enqueues. There, in `on-demand` with the daemon
+sidecar, the tick process finishes by waking the instance with the same request a
+`wake_schedules` job makes, but only when a run is waiting: one the tick just
+submitted, or one of that schedule's runs still queued (a retry after a failed
+wake). A tick that skipped, or whose cron time already fired with nothing left
+queued, does not wake the instance; with `ondemand_daemon = "none"` and a queued
+coordinator nothing could start the run, and the module cannot see which
+coordinator `dagster.yaml` names, so it tells the tick process there is no
+daemon and the tick refuses to fire, failing loudly and naming the setting.
+
+A non-empty `schedules` with a `dagster.yaml` that still names the default
+scheduler would fire every tick twice, once by the daemon and once by the tick
+process, deduplicated only by a race. The tick process refuses to run unless the
+instance's scheduler is the kit's class, and fails loudly naming the setting.
+
+`wake_schedules` stays, for wakes that serve no Dagster schedule.
+
+#### Wakes behind IAP
+
+With `iap_allowed_domain` set, IAP checks a request before Cloud Run does, and
+IAP accepts a service account's OIDC token only when its audience is an OAuth
+client ID; with Google's managed IAP client there is none to use. A service
+account passes instead with an OAuth 2.0 **access token** carrying the `openid`
+and `userinfo.email` scopes. Cloud Scheduler, though, attaches an access token
+only to a `*.googleapis.com` host (it refuses any other URL), so it cannot send
+one to the service itself. So with `iap_allowed_domain` set:
+
+- the wake a tick process makes sends that access token, minted in the tick Job
+  for its own identity;
+- a `wake_schedules` Cloud Scheduler job no longer calls the service. It runs a
+  small **wake Job** through the Cloud Run Admin API (a Google API, with an
+  access token, as the schedule tick Jobs are run), and that Job makes the
+  request: a `GET` of `/server_info` with an access token of its own identity,
+  the same invoker account, with the `openid` and `userinfo.email` scopes. The
+  Job runs the webserver image with an inline command that uses only Python's
+  standard library and the metadata server, so it needs nothing from the kit.
+  A non-2xx answer fails the Job's task, and the Job's own retries try again.
+  The invoker account gets `roles/run.invoker` on that one Job (to run it) and
+  IAP access on the service (to pass IAP), nothing more. The wake Job and that
+  grant exist only with IAP on and `wake_schedules` set.
+
+The Cloud Scheduler job's address and name do not change; an existing
+deployment behind IAP sees an in-place update of its target and token, and one
+without IAP sees no change at all
+([state addresses are the compatibility surface](principles.md#state-addresses-are-the-compatibility-surface)).
+
 An idle daemon polls run storage continuously (run queue, schedule and sensor
 ticks). With request-priced storage such as an object-storage backend, a
 permanently-up daemon generates a steady request bill, so object-storage instances
 should run `on-demand` and be allowed to scale to zero between wakes.
+
+#### Bucket event sensors (`bucket_sensors`)
+
+Sensors in `on-demand` are evaluated only while the instance is up, so a sensor
+that polls a bucket sees nothing until the next wake. A bucket sensor makes a
+Cloud Storage bucket announce its own changes.
+
+**A bucket sensor is declared once, in the consumer's Python, and nowhere else.**
+The kit's `bucket_sensor(bucket=..., prefix=..., job=...)` decorator defines it
+(see `deployment-kit.md`). At deploy time the kit's export command loads the code
+location's definitions and writes every bucket sensor it finds to a
+`bucket_sensors.auto.tfvars.json` file, which the same `tofu apply` that moves the
+images then reads. Nobody writes or edits that file: adding a sensor to the code
+and deploying creates its cloud resources, and removing it destroys them.
+
+The module's input is the `bucket_sensors` variable that file fills: a map, keyed
+by the Dagster sensor's name, of `{ bucket, bucket_project (default
+project_id), object_name_prefix (optional), event_types (default
+["OBJECT_FINALIZE"]), code_location (optional when there is exactly one) }`.
+The key becomes part of resource names and of an env var name, so it must be 1–63
+characters: a lowercase letter, then lowercase letters, digits or underscores; a
+`code_location` that is not a `code_locations` key fails at plan time. For each
+entry, with every resource keyed by the sensor name so entries are independent,
+the module creates:
+
+- a Pub/Sub topic, and a Cloud Storage notification from the bucket to it (with the
+  publisher grant the Cloud Storage service agent of `bucket_project` needs);
+- a **pull subscription**, the durable queue the sensor reads. Events wait here
+  while the instance is down (up to Pub/Sub's 7-day maximum retention; the
+  subscription never expires for inactivity). The service account the code
+  server runs as (the primary service account, in every mode) gets
+  `roles/pubsub.subscriber` on it, and the code server gets its full path in
+  `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<UPPERCASED_KEY>`;
+- in `on-demand` mode with the daemon sidecar only, a **wake**: a second, push
+  subscription on the same topic that calls the webserver with an OIDC token from
+  the wake invoker service account (the one `wake_schedules` uses, created when
+  either feature needs it). Its message is not read; the request only brings the
+  instance up, and Cloud Run's idle window keeps the daemon ticking long enough
+  to evaluate the sensor. The request is a `POST` to
+  `<path_prefix>/graphql?query=%7B__typename%7D` with **payload unwrapping**
+  (no wrapper, no metadata headers). A wrapped push carries
+  `Content-Type: application/json`, which every webserver route either rejects
+  (405 or 400) or turns into a write; an unwrapped push carries no
+  `Content-Type`, so the GraphQL endpoint reads the read-only query from the URL
+  and answers 200. The wake keeps its messages only 10 minutes (the minimum),
+  so a wake that is never acknowledged stops retrying instead of holding the
+  instance up.
+
+The sensor itself is an ordinary Dagster sensor in the consumer's code location:
+it pulls from the subscription named in its environment variable, yields run
+requests, and acknowledges what it handled. It never refers to waking, so the same
+definition runs unchanged in every mode
+([modes are rungs, not forks](principles.md#modes-are-rungs-not-forks)): in `split`
+and `consolidated` the topic, notification and pull subscription are created and
+the wake is not. With `ondemand_daemon = "none"` a non-empty `bucket_sensors` fails
+at plan time, because nothing would evaluate the sensor.
+
+The bucket is the consumer's and may be in another project; the module manages the
+notification on it, never the bucket. The module itself still reads no Dagster
+definitions: the kit's export does, and the generated file is the whole interface
+between them, so every resource stays in Terraform state and a deploy remains one
+`tofu apply`
+([Terraform is the image mover](principles.md#terraform-is-the-image-mover--never-ignore-image-changes)).
+A deploy that skips the export leaves the previous file in place, so sensors never
+vanish by omission; the export fails, and the deploy with it, when the definitions
+do not load.
+
+Delivery is at least once. A run request's `run_key` is derived from the object's
+name and generation, so a redelivered event launches no second run. A failed
+evaluation acknowledges nothing and the events are redelivered.
 
 ### Cost documentation
 
@@ -227,6 +406,19 @@ variables derived from the release tag
 The README warns that any plan/apply must supply current image versions; stale local
 pins would roll back deployed images.
 
+Each image input is carried by more than one resource: `webserver_image` by the
+webserver container (the consolidated service in single-instance modes) and, behind
+IAP with `wake_schedules`, the wake Job; `daemon_image` by the daemon container;
+each code location's image by its code server, its run-worker Job and, with
+`schedules`, its schedule tick Job (which also sets `DAGSTER_CURRENT_IMAGE` to it).
+A consumer that rolls images outside Terraform (a deploy workflow) must move every
+one of them, or the next plan moves the rest. So every Cloud Run Job that runs an image
+input carries labels a caller can select it by, with no list of names:
+`dagster-deployment` (the instance's `name_prefix`, which is unique per instance in a
+project, so two instances never select each other's jobs), `dagster-image`
+(`webserver` or `code-server`) and, on code-server jobs, `dagster-code-location` (the
+`code_locations` key). The same Jobs are also in an output, for per-job grants.
+
 ## Outputs
 
 - Webserver URL (whichever service carries ingress in the active mode)
@@ -234,7 +426,10 @@ pins would roll back deployed images.
 - State bucket name (null when `state_bucket` is unset)
 - Per-location service account emails
 - Per-location run-worker Job names (for `dagster.yaml` run-launcher config)
+- The Cloud Run Jobs that run each image input (`cloud_run_jobs_by_image`), for
+  out-of-band image rolls
 - HMAC key references where issued
+- Bucket sensor topics and pull subscriptions, by sensor name
 
 ## Principles
 

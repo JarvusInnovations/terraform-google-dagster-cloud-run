@@ -8,3 +8,8 @@ crash.log
 
 # CI negative-test fixture (contains only EXAMPLE placeholders)
 !examples/consolidated-starter/two-locations.tfvars
+
+# Python (kit/ helpers, example definitions)
+__pycache__/
+.pytest_cache/
+.venv/

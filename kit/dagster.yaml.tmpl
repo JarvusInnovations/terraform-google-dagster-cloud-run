@@ -50,6 +50,26 @@ run_coordinator:
   config:
     max_concurrent_runs: 10
 
+# Schedules on Cloud Scheduler — THE SWITCH. Uncomment this block when the
+# module's `schedules` variable is non-empty (the kit's cloud_scheduler.py
+# export fills it). Dagster then expects no scheduler daemon, the module's tick
+# Job fires each schedule, and the UI toggle also pauses and resumes the
+# schedule's Cloud Scheduler jobs. Copy kit/cloud_scheduler.py to your build
+# context root beside your package and add google-cloud-scheduler to your
+# dependencies. Leave it commented with `wake_schedules` or no schedules: with
+# it on and no tick Jobs, nothing fires schedules; with it off and `schedules`
+# set, the tick refuses to run. `name_prefix` is the module's name_prefix.
+#
+# scheduler:
+#   module: cloud_scheduler
+#   class: CloudSchedulerScheduler
+#   config:
+#     project:
+#       env: GCP_PROJECT_ID
+#     region:
+#       env: GCP_REGION
+#     name_prefix: dagster
+
 # GCS compute log manager — DAGSTER_LOGS_BUCKET comes from the module's
 # common_env (either your logs_bucket_name or the bucket it creates).
 compute_logs:
