@@ -84,7 +84,7 @@ Out of scope:
 - [x] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
 - [x] Adding a second sensor in Python and re-running export then plan adds only that sensor's resources; removing it plans only their destruction
 - [x] Real apply: file lands, cold instance wakes, one run launches, instance scales back to zero (behind direct IAP, with the consumer's relay as the wake: Notes, step 7)
-- [ ] Real apply without IAP: the module's own push wake brings up a cold instance
+- [x] Real apply without IAP: the module's own push wake brings up a cold instance (Notes, "Without IAP")
 - [x] Real apply: the same event delivered twice launches one run
 - [x] README states the feature's cost and its trade-offs
 
@@ -343,3 +343,44 @@ Plan noise worth knowing: after a roll by the consumer's deploy workflow,
 every plan also showed `client`/`client_version` leaving the service and the
 run-worker Job (set by `gcloud`), and the tick Job and the wake Job moving to
 the rolled images, which that workflow did not move.
+
+### Without IAP: the module's own wakes, real apply (measured 2026-12-13)
+
+A temporary, self-contained deployment applied for this test and destroyed
+after it: module pinned to 5d4676e, `on-demand` with the daemon sidecar,
+`iap_allowed_domain = null`, `public_ingress = false` (only Cloud Run IAM
+admits a caller), Dagster 1.13.31, one bucket sensor on its own new bucket, one
+`wake_schedules` cron that could not fire during the test, its own state and
+logs buckets, and no `schedules`. Its images were the adopting deployment's
+images with one layer replacing `dagster.yaml`, so that runs launch only in
+this deployment's run-worker Job (the instance config names that Job and the
+scheduler's name prefix; reusing another deployment's images unchanged would
+launch runs in that deployment's Job).
+
+- **Unauthenticated request:** 403 from Cloud Run on `/server_info` and
+  `/graphql`, GET and POST; nothing reached Dagster.
+- **Bucket event from zero.** With the instance count at zero for more than
+  five minutes, one object was written to the bucket. The wake subscription
+  delivered exactly once, `push_request_count` `response_class = ack`,
+  `response_code = ack_200`, no retries. The service logged the unwrapped
+  `POST /graphql?query={__typename}` from Pub/Sub with status 200 and a latency
+  of 26 s (the cold start), and an instance started in the same second as
+  the upload. The code server was up about 11 s after the upload, the sensor
+  ticked about 16 s after it and launched one run, and that run, the only
+  execution of the deployment's run-worker Job, succeeded about 65 s after the
+  upload, with run key `<object>#<generation>`. The pull subscription's
+  backlog stayed at zero; the state was written only to the deployment's own
+  state bucket.
+- **The push's OIDC token needed no extra grant.** The service admits no
+  caller without a valid token, yet the push was admitted. The wake account's
+  own IAM policy was empty, and the Pub/Sub service agent held only
+  `roles/pubsub.serviceAgent` at project level. So in a project created after
+  April 2021 the documented token-creator grant was not needed.
+- **`wake_schedules` from zero.** Running the Cloud Scheduler job by hand,
+  again from zero: the attempt finished with HTTP 200 from `GET /server_info`
+  (user agent Cloud Scheduler, OIDC as the wake account), latency 24 s, with
+  an instance started at the request and the code server up about 10 s later.
+  No run was launched.
+- Only the one sensor ran: both schedules in the definitions ship off and the
+  daemon ran no scheduler (`CloudSchedulerScheduler`), so nothing else fired.
+

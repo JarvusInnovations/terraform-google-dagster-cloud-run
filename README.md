@@ -349,7 +349,9 @@ Before the first apply: enable `pubsub.googleapis.com`; the identity running
 permission to manage notifications on the bucket (it may be in another
 project; the module manages the notification, never the bucket). In projects
 created before April 2021, Pub/Sub's service agent may also need
-`roles/iam.serviceAccountTokenCreator` to mint the push's OIDC token. Grant
+`roles/iam.serviceAccountTokenCreator` to mint the push's OIDC token; a newer
+project needed no grant beyond what the module makes (measured without IAP,
+`plans/bucket-sensors.md`). Grant
 the run worker access to the bucket with `bucket_grants` as usual.
 
 **Delivery is at least once.** A redelivered event yields the same `run_key`,
