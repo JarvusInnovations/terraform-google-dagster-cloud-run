@@ -553,3 +553,54 @@ variable "schedule_pause_role" {
   type        = bool
   default     = true
 }
+
+variable "deploy_identity" {
+  description = <<-EOT
+    Off by default (null). Set, it creates what a GitHub Actions workflow needs to
+    build and roll this instance's images with no key (README, "Deploy on merge"):
+    a Workload Identity Federation pool and provider admitting only tokens from
+    `repository` ("owner/name"), on `branches` (branch names), from the calling
+    workflow file `workflow` (path in that repository, e.g.
+    ".github/workflows/deploy.yml"), on a push or a manual dispatch; and a deploy
+    service account those tokens may act as, with write on the Artifact Registry
+    repository `image_repository` (its id in project_id and region, or its full
+    name "projects/<p>/locations/<l>/repositories/<id>"), update on this
+    instance's services, worker pool and Jobs, act-as on the accounts they run as,
+    and one custom project role holding only run.jobs.list. `verify = true` with
+    IAP on also gives it IAP access to the webserver, so the workflow can ask
+    Dagster a read-only GraphQL question after a roll. It cannot apply Terraform,
+    read or change a secret, change any setting but the images, or touch another
+    instance. Almost always set with images_from = "live".
+  EOT
+  type = object({
+    repository       = string
+    branches         = list(string)
+    workflow         = string
+    image_repository = string
+    verify           = optional(bool, false)
+  })
+  default = null
+
+  validation {
+    condition     = var.deploy_identity == null || can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.deploy_identity.repository))
+    error_message = "deploy_identity.repository must be \"owner/name\"."
+  }
+
+  validation {
+    condition = var.deploy_identity == null || (
+      length(try(var.deploy_identity.branches, [])) > 0 &&
+      alltrue([for b in try(var.deploy_identity.branches, []) : can(regex("^[A-Za-z0-9._/-]+$", b)) && !startswith(b, "refs/")])
+    )
+    error_message = "deploy_identity.branches must be a non-empty list of plain branch names (\"main\", not \"refs/heads/main\")."
+  }
+
+  validation {
+    condition     = var.deploy_identity == null || can(regex("^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$", var.deploy_identity.workflow))
+    error_message = "deploy_identity.workflow must be the calling workflow's path in its repository, e.g. \".github/workflows/deploy.yml\"."
+  }
+
+  validation {
+    condition     = var.deploy_identity == null || can(regex("^([a-z][a-z0-9-]*|projects/[^/]+/locations/[^/]+/repositories/[a-z][a-z0-9-]*)$", var.deploy_identity.image_repository))
+    error_message = "deploy_identity.image_repository must be an Artifact Registry repository id (in project_id and region) or its full name \"projects/<project>/locations/<location>/repositories/<id>\"."
+  }
+}

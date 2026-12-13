@@ -146,3 +146,15 @@ output "cloud_run_jobs_by_image" {
     }
   }
 }
+
+# Deploy identity outputs (var.deploy_identity): the two values a calling
+# deploy workflow needs.
+output "deploy_workload_identity_provider" {
+  description = "Full name of the deploy identity's Workload Identity Federation provider (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/github), the reusable deploy workflow's workload_identity_provider input. Null without deploy_identity."
+  value       = one(google_iam_workload_identity_pool_provider.deploy[*].name)
+}
+
+output "deploy_service_account_email" {
+  description = "Email of the deploy service account, the reusable deploy workflow's service_account input. Null without deploy_identity."
+  value       = one(google_service_account.deploy[*].email)
+}
