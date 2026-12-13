@@ -91,8 +91,8 @@ spec sections; neither needs the other to work.
 - [x] `tofu fmt -check -recursive`, `tofu validate` at root and in all examples, and `tofu test` pass
 - [x] Existing examples plan with no resource address changed; a deployment using `wake_schedules` without IAP plans no change
 - [x] Export from the example's definitions writes the map the example plans with; a second run writes an identical file
-- [ ] Changing a schedule's cron in Python and re-running export then plan replaces only that schedule's job
-- [ ] Real apply: a schedule fires on time from zero, with a native tick and run in the UI
+- [x] Changing a schedule's cron in Python and re-running export then plan replaces only that schedule's job
+- [x] Real apply: a schedule fires on time from zero, with a native tick and run in the UI
 - [ ] Real apply: the UI toggle stops the schedule at once and pauses its job; switching it back resumes both
 - [ ] Real apply behind IAP: a `wake_schedules` job gets a 200 with the access token
 - [x] README states the cost per tick and the Dagster-upgrade rule
@@ -299,3 +299,50 @@ still bring a daemon up. Tests: a skipping schedule does not wake, a firing one
 wakes once, a deduplicated retry with the run still queued wakes, and one whose
 run the daemon already started does not, nor does another schedule's queued
 run count. `uv run pytest` in `kit/`: 81 passed.
+
+### Checks against a consumer's deployment behind IAP (measured 2026-12-13)
+
+An `on-demand` deployment with direct IAP on the service, pinned to aac6e3b,
+running an hourly test schedule switched on and one monthly schedule switched
+off. Nothing applied; plans are read-only against the real state.
+
+- **Cron change, plan only.** Changed the test schedule's cron in Python,
+  re-ran the export from the deployed code-server image (the edited file
+  mounted over the image's copy), planned with `-concise`. Against the
+  baseline plan (changes unrelated to this feature) the only difference was
+  that schedule's job: destroy `schedule["<name>-<sha1 of old cron>"]`, create
+  `schedule["<name>-<sha1 of new cron>"]`. No other schedule, tick Job,
+  invoker or grant changed. Edit and generated file reverted.
+- **Defect found by that plan.** The replacement job is created with
+  `paused = true`, because `paused` comes from the definition's
+  `default_status` (this schedule ships off) and not from the stored toggle,
+  and `ignore_changes = [paused]` only protects the old job. A schedule that is
+  switched on in the UI and has its cron changed therefore gets a paused job and
+  stops firing, silently, until someone toggles it off and on. The reverse case
+  (default on, switched off) gets an enabled job that ticks and fires nothing.
+  Not fixed here; needs a decision (resume from the tick's own state, a
+  post-apply sync from the class, or a documented toggle step).
+- **Fires on time from zero.** Read from Dagster's own storage (the GraphQL
+  endpoint was not reachable from the checking machine, below): 35 schedule
+  ticks, all `SUCCESS`, one per hour, each with one run id; the last three runs
+  `SUCCESS`, tagged with the schedule name and the cron time as scheduled time.
+  For the 15:00 UTC tick Cloud Run reported no instance in the 30 minutes before;
+  the tick Job logged `Completed scheduled launch of run ...` at +39 s and
+  `woke .../server_info: HTTP 200` at +78 s, the run started at +103 s and
+  succeeded at +110 s. The UI showing these is from the earlier observation,
+  not re-checked.
+- **Toggle through GraphQL: not done.** A user's own credentials do not pass
+  this IAP: a user OAuth access token (with `openid` and `email` scopes) got
+  401 "Error code 900", a user ID token got 401 "Invalid JWT audience" (its
+  audience is the gcloud client, not an IAP client). Only service-account
+  access tokens pass. The box stays open; doing it needs the UI, or a
+  service-account token with IAP access.
+- **`wake_schedules` behind IAP: not done.** The deployment's existing wake job
+  predates 3502178: it still sends an OIDC token, and its last attempt (a forced
+  run on 2026-12-09) got 401 `UNAUTHENTICATED` from IAP (Cloud Scheduler shows
+  status code 2). With the consumer passing `wake_schedules` to the module
+  again, a plan changes only that job in place, `oidc_token` removed and
+  `oauth_token` (scopes `openid` and `userinfo.email`) added, plus nothing else
+  from this feature: one apply and one forced run would settle the box. Closest
+  evidence so far: the tick's own wake, the same token form minted by the run
+  identity, gets HTTP 200 through this IAP every hour.

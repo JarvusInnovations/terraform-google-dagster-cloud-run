@@ -85,7 +85,7 @@ Out of scope:
 - [ ] Adding a second sensor in Python and re-running export then plan adds only that sensor's resources; removing it plans only their destruction
 - [x] Real apply: file lands, cold instance wakes, one run launches, instance scales back to zero (behind direct IAP, with the consumer's relay as the wake: Notes, step 7)
 - [ ] Real apply without IAP: the module's own push wake brings up a cold instance
-- [ ] Real apply: the same event delivered twice launches one run
+- [x] Real apply: the same event delivered twice launches one run
 - [x] README states the feature's cost and its trade-offs
 
 ## Risks / unknowns
@@ -263,3 +263,47 @@ Options for the module, for the maintainer:
 **Still open.** The same event delivered twice; the acknowledge-before-submit
 gap; add and remove a second sensor against real state; the kit on Dagster
 1.13.33 against a real Pub/Sub (it ran on 1.13.31).
+
+### Checks against the same deployment (measured 2026-12-13)
+
+Same consumer deployment behind direct IAP, pinned to aac6e3b (Dagster
+1.13.31), one applied bucket sensor. Plans are read-only against the real state.
+
+- **Same event twice, one run.** Uploaded one test object to the watched bucket
+  (warm instance). The next sensor tick launched one run, run key
+  `<object>#<generation>`, which succeeded. Then published to the sensor's
+  topic a second message with the notification's attributes (`bucketId`,
+  `objectId`, `objectGeneration`, `eventType`, `payloadFormat`,
+  `notificationConfig`, `eventTime`) and the object resource as body. The next
+  tick, 8 s later, was `SKIPPED` with that run key; the daemon logged
+  `Skipping 1 run for sensor ... already completed with run keys: [...]`.
+  Dagster's storage holds exactly one run with that key, and one run in all
+  created in the window. This is the cross-tick case (a redelivery after the
+  first tick acked). Two copies in one pull batch were not sent; in Dagster
+  1.13.31 the daemon adds each submitted key to the tick's existing-run map
+  before the next request (`_daemon/sensor.py`), read but not measured.
+- **Adding a second sensor, plan only.** Added a second `bucket_sensor` on the
+  same bucket with a prefix, re-ran the export from the deployed image, planned.
+  Against the baseline plan the module adds exactly the six resources keyed by
+  the new name (topic, publisher grant, notification, pull subscription,
+  subscriber grant, wake subscription) and changes the service in place by
+  one env var, `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<NEW NAME>`. The consumer's
+  own relay added one trigger for it. Nothing keyed by the first sensor changed.
+- **Removing, plan only, and only the nearest case.** Removing a second sensor
+  needs it applied first, which was not done. Instead the applied (only)
+  sensor was removed in Python, exported (empty map) and planned: the module
+  destroys exactly the six resources keyed by its name, removes its env var
+  from the service, and, because it was the last on-demand wake user and the
+  consumer passes no `wake_schedules`, the shared wake invoker (account, its
+  run invoker grant, its IAP grant). Everything else destroyed was the
+  consumer's own (its bucket, relay, APIs). So per-key destruction is shown
+  against real state; "only that sensor's" with another left in place is not,
+  and the box stays open.
+- **The module's push wake under IAP**, for the record: Pub/Sub reports 50
+  push requests to the wake subscription since 2026-12-11, all
+  `auth_required_401`. Unchanged from step 7.
+- **Without IAP: not done.** No deployment without IAP was available.
+  Cheapest honest way: the `ondemand-no-sql` example, or any on-demand
+  deployment with `iap_allowed_domain = null`, one sensor, let the service
+  reach zero, drop a file, and read the wake subscription's
+  `push_request_count` (expect `success`) and the instance count.
