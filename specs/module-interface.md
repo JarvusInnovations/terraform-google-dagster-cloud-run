@@ -406,6 +406,15 @@ variables derived from the release tag
 The README warns that any plan/apply must supply current image versions; stale local
 pins would roll back deployed images.
 
+Each image input is carried by more than one resource: `webserver_image` by the
+webserver container (the consolidated service in single-instance modes) and, behind
+IAP with `wake_schedules`, the wake Job; `daemon_image` by the daemon container;
+each code location's image by its code server, its run-worker Job and, with
+`schedules`, its schedule tick Job (which also sets `DAGSTER_CURRENT_IMAGE` to it).
+A consumer that rolls images outside Terraform (a deploy workflow) must move every
+one of them, or the next plan moves the rest. The module says which Jobs those are
+in an output, so the workflow need not know the module's naming.
+
 ## Outputs
 
 - Webserver URL (whichever service carries ingress in the active mode)
@@ -413,6 +422,8 @@ pins would roll back deployed images.
 - State bucket name (null when `state_bucket` is unset)
 - Per-location service account emails
 - Per-location run-worker Job names (for `dagster.yaml` run-launcher config)
+- The Cloud Run Jobs that run each image input (`cloud_run_jobs_by_image`), for
+  out-of-band image rolls
 - HMAC key references where issued
 - Bucket sensor topics and pull subscriptions, by sensor name
 
