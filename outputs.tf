@@ -105,6 +105,35 @@ output "schedule_invoker_service_account_email" {
   value       = one(google_service_account.schedule_invoker[*].email)
 }
 
+output "images" {
+  description = "The image each image input is planned with, whether it was given (source = \"given\") or read from what runs (source = \"live\", images_from = \"live\"), and the Cloud Run resources that carry it."
+  value = {
+    webserver_image = {
+      image  = local.webserver_image
+      source = var.webserver_image != null ? "given" : "live"
+      resources = concat(
+        [local.webserver_holder],
+        [for j in google_cloud_run_v2_job.wake : "job ${j.name}"],
+      )
+    }
+    daemon_image = {
+      image     = local.daemon_used ? local.daemon_image : null
+      source    = !local.daemon_used ? null : var.daemon_image != null ? "given" : "live"
+      resources = local.daemon_used ? [local.daemon_holder] : []
+    }
+    code_locations = {
+      for k, v in var.code_locations : k => {
+        image  = local.code_location_images[k]
+        source = v.image != null ? "given" : "live"
+        resources = concat(
+          [local.code_server_holder[k], "job ${var.name_prefix}-run-worker-${k}"],
+          contains(local.schedule_locations, k) ? ["job ${var.name_prefix}-tick-${k}"] : [],
+        )
+      }
+    }
+  }
+}
+
 output "cloud_run_jobs_by_image" {
   description = "The Cloud Run Jobs that run each image input, so a roll made outside Terraform can move all of them: webserver_image -> the wake Job (behind IAP with wake_schedules); code_locations[<key>].image -> that location's run-worker Job and its schedule tick Job. Services are not listed (webserver_service_name, and the daemon and code-server services in split)."
   value = {

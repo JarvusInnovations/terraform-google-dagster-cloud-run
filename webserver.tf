@@ -49,7 +49,7 @@ resource "google_cloud_run_v2_service" "webserver" {
 
     containers {
       name  = "webserver"
-      image = var.webserver_image
+      image = local.webserver_image
 
       # Run Dagster webserver. --path-prefix lets the UI generate URLs that
       # match what a reverse proxy forwards (e.g. /dagster). Empty string keeps

@@ -43,7 +43,7 @@ resource "google_cloud_run_v2_service" "code_server" {
 
     containers {
       name  = "code-server"
-      image = each.value.image
+      image = local.code_location_images[each.key]
 
       # Run dagster gRPC API server
       command = [
@@ -97,7 +97,7 @@ resource "google_cloud_run_v2_service" "code_server" {
       # Current image for Dagster to identify the code location image
       env {
         name  = "DAGSTER_CURRENT_IMAGE"
-        value = each.value.image
+        value = local.code_location_images[each.key]
       }
 
       # gRPC port (h2c = HTTP/2 cleartext)

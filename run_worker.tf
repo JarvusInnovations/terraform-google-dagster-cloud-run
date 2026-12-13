@@ -37,7 +37,7 @@ resource "google_cloud_run_v2_job" "run_worker" {
 
       containers {
         name  = "run-worker"
-        image = each.value.image
+        image = local.code_location_images[each.key]
 
         # Command is set dynamically by CloudRunRunLauncher via overrides
         # Default command won't be used - launcher provides dagster api execute_run args
@@ -112,7 +112,7 @@ resource "google_cloud_run_v2_job" "run_worker" {
         # Current image for Dagster to identify the code location image
         env {
           name  = "DAGSTER_CURRENT_IMAGE"
-          value = each.value.image
+          value = local.code_location_images[each.key]
         }
 
         resources {
@@ -131,4 +131,12 @@ resource "google_cloud_run_v2_job" "run_worker" {
     google_secret_manager_secret_iam_member.run_worker_hmac_key_id,
     google_secret_manager_secret_iam_member.run_worker_hmac_secret,
   ]
+
+  # images_from = "live": a Job read live must run what its service runs (images.tf).
+  lifecycle {
+    precondition {
+      condition     = local.live_job_agrees[local.run_worker_job_names[each.key]]
+      error_message = "images_from = \"live\": a deploy stopped halfway. Job ${local.run_worker_job_names[each.key]} runs ${coalesce(lookup(local.live_jobs, local.run_worker_job_names[each.key], null), "nothing")} but ${local.code_server_holder[each.key]} runs ${coalesce(local.code_location_images[each.key], "nothing")}. Run the deploy workflow again (or for the last good commit, to roll back), or give code_locations[\"${each.key}\"].image to pin it."
+    }
+  }
 }

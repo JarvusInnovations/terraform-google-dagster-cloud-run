@@ -138,20 +138,46 @@ variable "hmac_env_names" {
 
 # Container images
 variable "webserver_image" {
-  description = "Container image URL for Dagster webserver"
+  description = "Container image URL for Dagster webserver. Required with images_from = \"inputs\" (the default). With images_from = \"live\", null (the default) reads the image the instance runs now; a value is used as given (to bootstrap, or to pin by hand)."
   type        = string
+  default     = null
 }
 
 variable "daemon_image" {
-  description = "Container image URL for Dagster daemon"
+  description = "Container image URL for Dagster daemon. Required with images_from = \"inputs\" (the default), except in on-demand with ondemand_daemon = \"none\". With images_from = \"live\", null (the default) reads the image the instance runs now; a value is used as given."
   type        = string
+  default     = null
+}
+
+variable "images_from" {
+  description = <<-EOT
+    Where image inputs left null come from:
+      - "inputs" (default): nowhere. Every image input must be given, and the
+                  given images are what every resource runs (Terraform moves images).
+      - "live":   read at plan time from what the instance runs now (the
+                  webserver, daemon and each code server from their containers,
+                  each Job from its own template), so a plan after a deploy
+                  workflow rolled new images shows no image change. A given image
+                  is still used as given. The plan fails when a null image has
+                  nothing running to read it from (give the images once, to
+                  bootstrap) and when resources that should run the same image
+                  run different ones (a deploy stopped halfway).
+    Never ignore_changes either way. See README, "Deploy on merge".
+  EOT
+  type        = string
+  default     = "inputs"
+
+  validation {
+    condition     = contains(["inputs", "live"], var.images_from)
+    error_message = "images_from must be \"inputs\" or \"live\"."
+  }
 }
 
 # Code locations configuration
 variable "code_locations" {
-  description = "Map of code location configurations"
+  description = "Map of code location configurations. image is required with images_from = \"inputs\" (the default); with images_from = \"live\" a null or omitted image reads the one the location runs now."
   type = map(object({
-    image             = string
+    image             = optional(string)
     module_name       = string
     port              = number
     run_worker_cpu    = string
