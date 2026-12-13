@@ -438,3 +438,17 @@ showed the tick Job and the wake Job moving to the rolled digests, because
 the workflow moved only the service and the run-worker Job. The README now
 lists which resources carry each image, and the `cloud_run_jobs_by_image`
 output names the Jobs a roll must also move.
+
+### An out-of-band roll moves every job (measured 2026-12-13)
+
+The same deployment's deploy workflow now finds the jobs to roll by the labels
+the module puts on them (`dagster-deployment`, `dagster-image`,
+`dagster-code-location`), with no list of job names: it lists the region's
+jobs before changing anything (its identity holds a custom role with only
+`run.jobs.list`) and updates each match, with per-job update grants made from
+`cloud_run_jobs_by_image`. Applying the labels changed the three existing jobs
+in place. A dispatched roll found exactly the run-worker Job, the tick Job and
+the wake Job, rolled and verified all three with the service, and an
+untargeted plan afterwards showed no image or `DAGSTER_CURRENT_IMAGE` change on
+any job; it showed only the `client` and `client_version` attributes `gcloud`
+sets, going back to null on the service and the three jobs.
