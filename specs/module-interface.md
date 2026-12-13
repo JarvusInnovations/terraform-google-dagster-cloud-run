@@ -246,6 +246,31 @@ the module creates:
   so a wake that is never acknowledged stops retrying instead of holding the
   instance up.
 
+**Behind IAP the wake is a relay, not a push.** Pub/Sub push can attach only an
+OIDC token, which IAP refuses from a service account (see "Wakes behind IAP"), so
+with `iap_allowed_domain` set the push subscription is not created: it could
+never succeed, and its refused deliveries would retry for its whole retention.
+In its place the module creates, in `on-demand` mode with the daemon sidecar:
+
+- one **Workflows workflow** per instance. It asks IAM Credentials for a
+  short-lived access token of the wake invoker, with the `openid` and
+  `userinfo.email` scopes, and sends one `GET` of `<path_prefix>/server_info`
+  with it. Workflows attaches its own credentials only to `*.googleapis.com`
+  hosts, hence the explicit token. Transient failures are retried a few times;
+  a 401 or 403 fails the execution and is not retried;
+- one **Eventarc trigger** per bucket sensor, on the topic that sensor already
+  has, starting that workflow. The event is not read;
+- the grants that needs and no others: the wake invoker may start the workflow
+  and may mint its own access tokens. It already has IAP access on the service.
+
+The workflow, the triggers and their grants exist only with IAP on and at least
+one bucket sensor that wakes. Without IAP nothing here changes, and every
+existing address is unchanged. Turning IAP on for a deployment that has bucket
+sensors plans the push subscriptions' destruction and the relay's creation in
+one apply; events are not lost in between, because the pull subscription holds
+them and the next wake of any kind delivers them. Eventarc and Workflows must be
+enabled in the project; the module does not enable APIs.
+
 The sensor itself is an ordinary Dagster sensor in the consumer's code location:
 it pulls from the subscription named in its environment variable, yields run
 requests, and acknowledges what it handled. It never refers to waking, so the same
@@ -419,6 +444,54 @@ project, so two instances never select each other's jobs), `dagster-image`
 (`webserver` or `code-server`) and, on code-server jobs, `dagster-code-location` (the
 `code_locations` key). The same Jobs are also in an output, for per-job grants.
 
+### Images a deploy workflow moves (`images_from = "live"`)
+
+Some consumers move images with a deploy workflow instead of an apply. For them
+`images_from` (default `"inputs"`, today's behaviour, unchanged) can be set to
+`"live"`. Then any image input left `null` is read at plan time from what the
+instance is running: the webserver, daemon and each code server from their
+containers, and each Job from its own template. An image input that is given is
+used as given, to bootstrap before anything runs or to pin by hand. So a plan
+after a roll shows no image change, with no `ignore_changes` anywhere
+([Terraform is the image mover](principles.md#terraform-is-the-image-mover--never-ignore-image-changes)
+still holds: Terraform remains the only writer of everything but the image
+references, and never ignores them; it reads them).
+
+Two things fail at plan time rather than plan something wrong: a `null` image
+with nothing running to read it from (the message says to give the images once,
+to bootstrap), and resources that should carry the same image running different
+ones (a deploy stopped halfway; the message names them). With `"inputs"`, a
+`null` image fails validation as it does today.
+
+## Deploy identity (`deploy_identity`)
+
+Off by default (`null`). Set, it creates what a GitHub Actions workflow needs to
+build and roll this instance's images with no key: `{ repository
+("owner/name"), branches (list of branch names), workflow (path of the calling
+workflow file), image_repository (an Artifact Registry repository id), verify
+(default false) }`.
+
+- A Workload Identity Federation pool and provider that admit only tokens from
+  that repository, on those branches, running that workflow file. The condition
+  is written against the claims GitHub puts in a token for a workflow that calls
+  the reusable one in this repo.
+- A deploy service account that those tokens, and nothing else, may act as.
+- Its grants, each on one resource and never project-wide: write on the image
+  repository; update on the instance's service or services; update on each Job
+  in `cloud_run_jobs_by_image`; act-as on the identities those run as, which
+  Cloud Run requires to deploy a revision.
+- One project-level custom role holding only `run.jobs.list`, so the workflow
+  can find the Jobs by label. Listing is the one thing that cannot be granted
+  per Job.
+- With `verify = true` and IAP on, IAP access on the service, so the workflow
+  can ask the new revision a read-only GraphQL question after the roll.
+
+It cannot apply Terraform, read or change a secret, change any setting but the
+image references, or touch another instance. Outputs: the provider's full name
+and the account's email, the two values the calling workflow needs.
+`deploy_identity` implies nothing about `images_from`; a consumer that sets one
+almost always sets the other, and the README says so.
+
 ## Outputs
 
 - Webserver URL (whichever service carries ingress in the active mode)
@@ -428,6 +501,10 @@ project, so two instances never select each other's jobs), `dagster-image`
 - Per-location run-worker Job names (for `dagster.yaml` run-launcher config)
 - The Cloud Run Jobs that run each image input (`cloud_run_jobs_by_image`), for
   out-of-band image rolls
+- The deploy identity's provider name and service account email (null when
+  `deploy_identity` is unset)
+- The images each resource is planned with and whether each was given or read
+  live (`images`)
 - HMAC key references where issued
 - Bucket sensor topics and pull subscriptions, by sensor name
 

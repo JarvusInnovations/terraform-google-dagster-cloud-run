@@ -389,6 +389,4 @@ launch runs in that deployment's Job).
 - **Deferred, maintainer decision: the bucket sensor wake behind direct IAP.**
   The push wake works without IAP and is refused behind direct IAP, where a
   consumer must still add its own relay. The three options are in Notes,
-  step 7. No issue is filed yet. The plan closes with this open because
-  everything it set out to build is built and measured; the decision is new
-  scope for a plan of its own.
+  step 7. Planned as [iap-sensor-wake](iap-sensor-wake.md).

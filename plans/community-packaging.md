@@ -1,6 +1,6 @@
 ---
 status: planned
-depends: [registry-publish, migrate-gtfs-archiver]
+depends: [registry-publish, migrate-gtfs-archiver, complete-example]
 specs: []
 issues: []
 ---
