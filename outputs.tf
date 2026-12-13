@@ -104,3 +104,16 @@ output "schedule_invoker_service_account_email" {
   description = "Email of the service account Cloud Scheduler runs the tick Jobs as, or null without schedules"
   value       = one(google_service_account.schedule_invoker[*].email)
 }
+
+output "cloud_run_jobs_by_image" {
+  description = "The Cloud Run Jobs that run each image input, so a roll made outside Terraform can move all of them: webserver_image -> the wake Job (behind IAP with wake_schedules); code_locations[<key>].image -> that location's run-worker Job and its schedule tick Job. Services are not listed (webserver_service_name, and the daemon and code-server services in split)."
+  value = {
+    webserver_image = [for j in google_cloud_run_v2_job.wake : j.name]
+    code_locations = {
+      for k, v in google_cloud_run_v2_job.run_worker : k => concat(
+        [v.name],
+        [for t in google_cloud_run_v2_job.schedule_tick : t.name if t.name == "${var.name_prefix}-tick-${k}"],
+      )
+    }
+  }
+}

@@ -456,6 +456,18 @@ silently break Terraform-mediated deploys). The corollary: an apply with stale
 image variables **rolls your deployment back** — always pass current image
 versions, or keep tfvars pins in sync with your latest release.
 
+If something other than `tofu apply` rolls images (a deploy workflow calling
+`gcloud run services update` and `gcloud run jobs update`), it must move every
+resource that carries each image, or the next plan moves the rest:
+
+| Image input | Carried by |
+| --- | --- |
+| `webserver_image` | the webserver container (the single service in `consolidated` / `on-demand`); behind IAP with `wake_schedules`, the wake Job `<name_prefix>-wake` |
+| `daemon_image` | the daemon container |
+| `code_locations[<key>].image` | that location's code server; its run-worker Job; with `schedules`, its tick Job `<name_prefix>-tick-<key>`. Both Jobs also set `DAGSTER_CURRENT_IMAGE` to it |
+
+The output `cloud_run_jobs_by_image` lists those Jobs by image input.
+
 ## Upgrading: moved resources
 
 Making Cloud SQL optional put `count` on seven Cloud SQL singletons (the

@@ -262,6 +262,11 @@ run "no_schedules_creates_nothing" {
     )
     error_message = "Without schedules nothing schedule-related is created."
   }
+
+  assert {
+    condition     = output.cloud_run_jobs_by_image.code_locations == { pipeline = ["dagster-run-worker-pipeline"] }
+    error_message = "Without schedules a location's image runs only in its run-worker Job."
+  }
 }
 
 run "pause_role_can_be_turned_off" {
@@ -350,6 +355,14 @@ run "iap_wake_schedules_run_a_wake_job_through_the_admin_api" {
 
   assert {
     condition = (
+      output.cloud_run_jobs_by_image.webserver_image == ["dagster-wake"] &&
+      output.cloud_run_jobs_by_image.code_locations == { pipeline = ["dagster-run-worker-pipeline", "dagster-tick-pipeline"] }
+    )
+    error_message = "cloud_run_jobs_by_image lists the wake Job under webserver_image and each location's run-worker and tick Jobs under its key."
+  }
+
+  assert {
+    condition = (
       contains([for v in google_cloud_run_v2_job.schedule_tick["pipeline"].template[0].template[0].containers[0].env : "${v.name}=${coalesce(v.value, "-")}"], "DAGSTER_SCHEDULE_TICK_WAKE_AUTH=access_token") &&
       google_iap_web_cloud_run_service_iam_member.schedule_tick_wake_iap["pipeline"].role == "roles/iap.httpsResourceAccessor" &&
       google_iap_web_cloud_run_service_iam_member.schedule_tick_wake_iap["pipeline"].project == "123456789"
@@ -370,6 +383,11 @@ run "iap_without_wake_schedules_makes_no_wake_job" {
   assert {
     condition     = length(google_cloud_run_v2_job.wake) == 0 && length(google_cloud_run_v2_job_iam_member.wake_job_runner) == 0 && length(google_cloud_scheduler_job.wake) == 0
     error_message = "The wake Job and its grant exist only with IAP on and wake_schedules set."
+  }
+
+  assert {
+    condition     = output.cloud_run_jobs_by_image.webserver_image == []
+    error_message = "Without the wake Job, no Job runs the webserver image."
   }
 }
 
