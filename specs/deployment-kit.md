@@ -20,9 +20,12 @@ Requirements:
 - Dependencies installed with `uv` from the consumer's `pyproject.toml`/`uv.lock`.
 - The same image set works in every deployment mode — mode is a Terraform concern,
   never baked into the image.
-- Image tagging/pushing is the consumer's CI's job; deploys flow through
+- Image tagging/pushing is the consumer's CI's job. Deploys flow through
   `tofu apply` with release-derived image variables
-  ([Terraform is the image mover](principles.md#terraform-is-the-image-mover--never-ignore-image-changes)).
+  ([Terraform is the image mover](principles.md#terraform-is-the-image-mover--never-ignore-image-changes)),
+  or through the repo's deploy workflow with `images_from = "live"`
+  (`module-interface.md`, "Images a deploy workflow moves"), where a merge
+  rolls the images and `tofu apply` is kept for everything else.
 
 ## `dagster.yaml` template
 

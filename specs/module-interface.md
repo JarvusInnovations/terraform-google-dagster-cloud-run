@@ -480,7 +480,8 @@ workflow file), image_repository (an Artifact Registry repository id), verify
   the reusable one in this repo.
 - A deploy service account that those tokens, and nothing else, may act as.
 - Its grants, each on one resource and never project-wide: write on the image
-  repository; update on the instance's service or services; update on each Job
+  repository; update on the instance's service or services and, in `split`,
+  on the daemon's worker pool; update on each Job
   in `cloud_run_jobs_by_image`; act-as on the identities those run as, which
   Cloud Run requires to deploy a revision.
 - One project-level custom role holding only `run.jobs.list`, so the workflow
