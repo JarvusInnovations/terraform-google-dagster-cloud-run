@@ -1,0 +1,98 @@
+# On a pull request: run the kit's schedule and bucket sensor exports from the
+# code-server image and fail when a committed *.auto.tfvars.json differs from
+# the fresh export, so a definitions change cannot merge with a stale map
+# (kit/cloud_scheduler.py and kit/bucket_sensor.py, "The export").
+#
+# The exports import the definitions, so they run inside the code-server image:
+# the one given, or one built here (not pushed) from the Containerfile. The
+# image must hold cloud_scheduler.py and bucket_sensor.py beside the package,
+# as the kit's README says. Needs no Google credentials. Run it once per code
+# location. Usable alone, or beside .github/workflows/deploy.yml.
+name: Dagster exports (check)
+description: Fail when the committed schedules or bucket sensors map differs from a fresh export of the definitions.
+
+inputs:
+  module:
+    description: The definitions module, e.g. my_pipeline.definitions.
+    required: true
+  code_location:
+    description: The code_locations key the exports are for.
+    required: true
+  schedules_file:
+    description: Committed schedules map (e.g. deploy/tf/schedules.auto.tfvars.json), relative to the workspace. Empty skips the schedules export.
+    required: false
+    default: ""
+  bucket_sensors_file:
+    description: Committed bucket_sensors map, relative to the workspace. Empty skips the bucket sensor export.
+    required: false
+    default: ""
+  image:
+    description: A code-server image to run the exports in. Empty builds the code-server target of containerfile here, without pushing.
+    required: false
+    default: ""
+  containerfile:
+    description: Path of the multi-target Containerfile (when image is empty).
+    required: false
+    default: Containerfile
+  context:
+    description: Build context directory (when image is empty).
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        SCHEDULES: ${{ inputs.schedules_file }}
+        SENSORS: ${{ inputs.bucket_sensors_file }}
+      run: |
+        if [ -z "$SCHEDULES" ] && [ -z "$SENSORS" ]; then
+          echo "::error::Give schedules_file, bucket_sensors_file or both."
+          exit 1
+        fi
+
+    - if: inputs.image == ''
+      uses: docker/setup-buildx-action@v4
+
+    - name: Build the code-server image (not pushed)
+      if: inputs.image == ''
+      uses: docker/build-push-action@v7
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.containerfile }}
+        target: code-server
+        push: false
+        load: true
+        provenance: false
+        sbom: false
+        tags: dagster-export-check:local
+
+    - name: Export and compare
+      shell: bash
+      env:
+        SCRIPT: ${{ github.action_path }}/../../scripts/dagster_deploy.py
+        IMAGE: ${{ inputs.image || 'dagster-export-check:local' }}
+        MODULE: ${{ inputs.module }}
+        LOCATION: ${{ inputs.code_location }}
+        SCHEDULES: ${{ inputs.schedules_file }}
+        SENSORS: ${{ inputs.bucket_sensors_file }}
+      run: |
+        set -uo pipefail
+        out="$RUNNER_TEMP/dagster-export-check"
+        rm -rf "$out" && mkdir -p "$out" && chmod 777 "$out"
+        status=0
+        export_one() {  # <kit module> <committed file> <out name>
+          echo "=== python -m $1 export --module $MODULE --code-location $LOCATION"
+          if ! docker run --rm -v "$out:/out" --entrypoint python "$IMAGE" \
+              -m "$1" export --module "$MODULE" --code-location "$LOCATION" --out "/out/$3"; then
+            echo "::error::The $1 export failed (see above). The definitions must import in the code-server image."
+            status=1
+            return
+          fi
+          python3 "$SCRIPT" compare-export --committed "$2" --fresh "$out/$3" || status=1
+        }
+        [ -n "$SCHEDULES" ] && export_one cloud_scheduler "$SCHEDULES" schedules.auto.tfvars.json
+        [ -n "$SENSORS" ] && export_one bucket_sensor "$SENSORS" bucket_sensors.auto.tfvars.json
+        exit $status

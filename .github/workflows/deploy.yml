@@ -1,0 +1,276 @@
+# Deploy on merge for a Dagster instance deployed by this module (README, "Deploy
+# on merge"; specs/architecture.md, "Deploy workflow and actions").
+#
+# A reusable workflow: a consumer's own short workflow calls it on a merge (and on
+# a manual dispatch, to roll back). It logs in without a key as the module's
+# deploy_identity, builds the webserver, daemon and code-server images at the
+# commit (reusing any already pushed for it), finds the instance's services, its
+# daemon worker pool and every Cloud Run Job that runs an image by the module's
+# names and labels, rolls them all to the new images by digest, verifies, and
+# reports on the merged pull request and in the run summary. It never runs tofu
+# and never reads a secret. A plan with images_from = "live" afterwards shows no
+# image change.
+#
+# Pin it and the module at the same tag: it relies on labels and names the module
+# creates, and fails before it builds or changes anything when the labels are
+# missing (a module older than the workflow).
+#
+# The caller grants the permissions (contents: read, id-token: write,
+# pull-requests: write); see README for a complete calling workflow.
+name: Dagster deploy
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Google Cloud project id of the instance.
+        type: string
+        required: true
+      region:
+        description: Cloud Run region of the instance.
+        type: string
+        required: true
+      image_repository:
+        description: "Artifact Registry Docker path the images are pushed to: <location>-docker.pkg.dev/<project>/<repository> (the repository deploy_identity.image_repository names)."
+        type: string
+        required: true
+      name_prefix:
+        description: The module's name_prefix for the instance.
+        type: string
+        default: dagster
+      containerfile:
+        description: Path of the multi-target Containerfile (the kit's, or a copy) in the calling repository.
+        type: string
+        default: Containerfile
+      context:
+        description: Build context directory in the calling repository.
+        type: string
+        default: "."
+      workload_identity_provider:
+        description: The module's deploy_workload_identity_provider output.
+        type: string
+        required: true
+      service_account:
+        description: The module's deploy_service_account_email output.
+        type: string
+        required: true
+      code_locations:
+        description: Space-separated code_locations keys to roll to the code-server image built here. Empty rolls every location.
+        type: string
+        default: ""
+      sha:
+        description: Full 40-character commit SHA to deploy, on the branch the run is on (a rollback is the last good commit). Empty deploys the commit that triggered the run.
+        type: string
+        default: ""
+      verify:
+        description: After the roll, ask Dagster's GraphQL (read-only) that every code location loaded with assets. Behind IAP it needs deploy_identity.verify = true applied.
+        type: boolean
+        default: false
+      dagster_url:
+        description: URL to ask GraphQL at when verify is on (e.g. the IAP hostname with any path prefix). Empty uses the webserver's run.app URL.
+        type: string
+        default: ""
+      runs_on:
+        description: Runner label.
+        type: string
+        default: ubuntu-24.04
+    outputs:
+      result:
+        description: success or failure
+        value: ${{ jobs.deploy.outputs.result }}
+
+jobs:
+  deploy:
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    # One deploy of an instance at a time, never cancelled mid-roll.
+    concurrency:
+      group: dagster-deploy-${{ inputs.project }}-${{ inputs.region }}-${{ inputs.name_prefix }}
+      cancel-in-progress: false
+    outputs:
+      result: ${{ steps.report.outputs.result }}
+    steps:
+      # The caller's repository: the code to build.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # This repository at the commit the caller pinned (job.workflow_* name the called
+      # workflow, not the caller): the actions and the script, at the same version as the
+      # workflow itself.
+      - name: Locate this workflow's own repository
+        id: kit
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$WORKFLOW_REPOSITORY" ] || [ -z "$WORKFLOW_SHA" ]; then
+            echo "::error::job.workflow_repository and job.workflow_sha are empty: this runner does not tell a reusable workflow where it came from (GitHub Enterprise Server does not). Use the composite actions directly instead."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .dagster-deploy-kit
+          persist-credentials: false
+
+      - name: Resolve the commit to deploy
+        id: resolve
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+          BRANCH: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != branch ]; then
+            echo "::error::Deploys run on a branch (this run is on $REF_TYPE $BRANCH)."
+            exit 1
+          fi
+          if [ -n "$INPUT_SHA" ]; then
+            if ! [[ "$INPUT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The sha input must be a full 40-character lower-case commit SHA."
+              exit 1
+            fi
+            sha="$INPUT_SHA"
+          else
+            sha="$GITHUB_SHA"
+          fi
+          if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+            echo "::error::Commit $sha is not in this repository."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$sha" "origin/$BRANCH"; then
+            echo "::error::Commit $sha is not on $BRANCH. Only commits merged to the deploying branch are deployed."
+            exit 1
+          fi
+          git worktree add --detach "$RUNNER_TEMP/src" "$sha"
+          mkdir -p "$RUNNER_TEMP/dagster-deploy"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "src=$RUNNER_TEMP/src" >> "$GITHUB_OUTPUT"
+          echo "state=$RUNNER_TEMP/dagster-deploy" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.service_account }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      # Before anything is built or changed: what the roll will move. Fails when the module's
+      # labels are missing, or the services cannot be read.
+      - name: Find what to roll
+        id: find
+        env:
+          PROJECT: ${{ inputs.project }}
+          REGION: ${{ inputs.region }}
+          DEPLOYMENT: ${{ inputs.name_prefix }}
+          LOCATIONS: ${{ inputs.code_locations }}
+          STATE: ${{ steps.resolve.outputs.state }}
+        run: |
+          python3 .dagster-deploy-kit/.github/scripts/dagster_deploy.py find-targets \
+            --project "$PROJECT" --region "$REGION" --deployment "$DEPLOYMENT" \
+            --code-locations "$LOCATIONS" --out "$STATE/targets.json"
+
+      - name: Build and push the images
+        id: build
+        uses: ./.dagster-deploy-kit/.github/actions/build
+        with:
+          image_repository: ${{ inputs.image_repository }}
+          containerfile: ${{ steps.resolve.outputs.src }}/${{ inputs.containerfile }}
+          context: ${{ steps.resolve.outputs.src }}/${{ inputs.context }}
+          sha: ${{ steps.resolve.outputs.sha }}
+          cache_scope: dagster-${{ inputs.name_prefix }}
+
+      - name: Roll and verify
+        id: roll
+        uses: ./.dagster-deploy-kit/.github/actions/roll
+        with:
+          project: ${{ inputs.project }}
+          region: ${{ inputs.region }}
+          name_prefix: ${{ inputs.name_prefix }}
+          code_locations: ${{ inputs.code_locations }}
+          code_server_image: ${{ steps.build.outputs.code_server }}
+          webserver_image: ${{ steps.build.outputs.webserver }}
+          daemon_image: ${{ steps.build.outputs.daemon }}
+          targets_file: ${{ steps.resolve.outputs.state }}/targets.json
+          state_dir: ${{ steps.resolve.outputs.state }}
+
+      # Optional: an access token with the openid and email scopes, the form IAP accepts from
+      # a service account under Google's managed OAuth client. Kept out of the environment
+      # and off disk.
+      - name: Get a token for the GraphQL check
+        id: iap_token
+        if: inputs.verify
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.service_account }}
+          token_format: access_token
+          access_token_scopes: openid,https://www.googleapis.com/auth/userinfo.email
+          create_credentials_file: false
+          export_environment_variables: false
+
+      - name: Query GraphQL (every code location loaded, assets present)
+        id: graphql
+        if: inputs.verify
+        env:
+          DAGSTER_TOKEN: ${{ steps.iap_token.outputs.access_token }}
+          URL: ${{ inputs.dagster_url || steps.roll.outputs.url }}
+          STATE: ${{ steps.resolve.outputs.state }}
+        run: |
+          set -euo pipefail
+          locations=$(jq -r '.locations | join(" ")' "$STATE/targets.json")
+          python3 .dagster-deploy-kit/.github/scripts/dagster_deploy.py graphql-check \
+            --url "$URL" --locations "$locations" --out "$STATE/graphql.json"
+
+      # Always: success or failure, with what runs now as read back after the roll.
+      - name: Report
+        id: report
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.resolve.outputs.state }}
+          DEPLOYMENT: ${{ inputs.name_prefix }}
+          DEPLOY_SHA: ${{ steps.resolve.outputs.sha }}
+          IMAGE_CODE_SERVER: ${{ steps.build.outputs.code_server }}
+          IMAGE_WEBSERVER: ${{ steps.build.outputs.webserver }}
+          IMAGE_DAEMON: ${{ steps.build.outputs.daemon }}
+          SOURCE_CODE_SERVER: ${{ steps.build.outputs.source_code_server }}
+          SOURCE_WEBSERVER: ${{ steps.build.outputs.source_webserver }}
+          SOURCE_DAEMON: ${{ steps.build.outputs.source_daemon }}
+          OUTCOME_RESOLVE: ${{ steps.resolve.outcome }}
+          OUTCOME_AUTH: ${{ steps.auth.outcome }}
+          OUTCOME_FIND: ${{ steps.find.outcome }}
+          OUTCOME_BUILD: ${{ steps.build.outcome }}
+          OUTCOME_ROLL: ${{ steps.roll.outcome }}
+          OUTCOME_IAP_TOKEN: ${{ steps.iap_token.outcome }}
+          OUTCOME_GRAPHQL: ${{ steps.graphql.outcome }}
+          ROLL_OK: ${{ steps.roll.outcome == 'success' && steps.graphql.outcome != 'failure' }}
+        run: |
+          set -uo pipefail
+          STATE=${STATE:-$RUNNER_TEMP/dagster-deploy}
+          mkdir -p "$STATE"
+          if [ -f .dagster-deploy-kit/.github/scripts/dagster_deploy.py ]; then
+            python3 .dagster-deploy-kit/.github/scripts/dagster_deploy.py report --state-dir "$STATE" --out "$STATE/report.md"
+          else
+            echo "### Dagster deploy \`$DEPLOYMENT\`: FAILED before the deploy script was checked out" > "$STATE/report.md"
+          fi
+          cat "$STATE/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ROLL_OK" = true ]; then echo "result=success" >> "$GITHUB_OUTPUT"; else echo "result=failure" >> "$GITHUB_OUTPUT"; fi
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$DEPLOY_SHA" ]; then
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEPLOY_SHA/pulls" \
+              --jq '[.[] | select(.merged_at != null)] | .[0].number // empty' 2>/dev/null || true)
+            if [ -n "$pr" ]; then
+              gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file "$STATE/report.md" \
+                || echo "::warning::Could not comment on pull request #$pr; the report is in the job summary."
+            else
+              echo "No merged pull request for $DEPLOY_SHA; the report is in the job summary."
+            fi
+          fi

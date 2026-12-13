@@ -1,0 +1,147 @@
+# Build the Dagster images from one multi-target Containerfile (the kit's, or a
+# copy of it), tag them with a commit SHA and push them to Artifact Registry,
+# reusing any already pushed for that SHA (so a rollback to an older commit is
+# a roll, not a rebuild, while the registry keeps its images). Outputs each
+# image by digest, the form the roll action moves resources to.
+#
+# Needs gcloud authenticated as an identity with write on the repository (the
+# module's deploy_identity) before it runs. Used by .github/workflows/deploy.yml;
+# usable alone by a pipeline of another shape.
+name: Dagster images (build)
+description: Build and push the webserver, daemon and code-server images for one commit, reusing images already pushed for it.
+
+inputs:
+  image_repository:
+    description: "Artifact Registry Docker path to push to: <location>-docker.pkg.dev/<project>/<repository>. Images are pushed as <image_repository>/<target>:<sha>."
+    required: true
+  containerfile:
+    description: Path of the multi-target Containerfile, relative to the workspace.
+    required: false
+    default: Containerfile
+  context:
+    description: Build context directory, relative to the workspace.
+    required: false
+    default: "."
+  sha:
+    description: Full 40-character commit SHA the images are built from; the tag they are pushed under.
+    required: true
+  targets:
+    description: Space-separated Containerfile targets to build (any of code-server webserver daemon).
+    required: false
+    default: code-server webserver daemon
+  cache_scope:
+    description: GitHub Actions build cache scope shared by the targets.
+    required: false
+    default: dagster-images
+
+outputs:
+  code_server:
+    description: The code-server image by digest (<image_repository>/code-server@sha256:...), or empty when not built.
+    value: ${{ steps.digests.outputs.code_server }}
+  webserver:
+    description: The webserver image by digest, or empty when not built.
+    value: ${{ steps.digests.outputs.webserver }}
+  daemon:
+    description: The daemon image by digest, or empty when not built.
+    value: ${{ steps.digests.outputs.daemon }}
+  source_code_server:
+    description: built or reused
+    value: ${{ steps.digests.outputs.source_code_server }}
+  source_webserver:
+    description: built or reused
+    value: ${{ steps.digests.outputs.source_webserver }}
+  source_daemon:
+    description: built or reused
+    value: ${{ steps.digests.outputs.source_daemon }}
+
+runs:
+  using: composite
+  steps:
+    - name: Look up images already pushed for this commit
+      id: existing
+      shell: bash
+      env:
+        REPO: ${{ inputs.image_repository }}
+        SHA: ${{ inputs.sha }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::sha must be a full 40-character lower-case commit SHA"; exit 1; fi
+        for t in $TARGETS; do
+          case "$t" in code-server|webserver|daemon) ;; *) echo "::error::unknown target $t"; exit 1 ;; esac
+          d=$(gcloud artifacts docker images describe "$REPO/$t:$SHA" --format='value(image_summary.digest)' 2>/dev/null || true)
+          echo "${t//-/_}=$d" >> "$GITHUB_OUTPUT"
+          if [ -n "$d" ]; then echo "$t:$SHA exists ($d), reused"; else echo "$t:$SHA not in the registry, will build"; fi
+        done
+
+    - uses: docker/setup-buildx-action@v4
+
+    - name: Log Docker in to Artifact Registry
+      shell: bash
+      env:
+        REPO: ${{ inputs.image_repository }}
+      run: gcloud auth configure-docker "${REPO%%/*}" --quiet
+
+    # One base layer for all targets, so the second and third builds take seconds.
+    # provenance and sbom off: the pushed digest is a plain image manifest, which Cloud Run runs.
+    - name: Build and push code-server
+      if: steps.existing.outputs.code_server == '' && contains(format(' {0} ', inputs.targets), ' code-server ')
+      uses: docker/build-push-action@v7
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.containerfile }}
+        target: code-server
+        push: true
+        provenance: false
+        sbom: false
+        tags: ${{ inputs.image_repository }}/code-server:${{ inputs.sha }}
+        cache-from: type=gha,scope=${{ inputs.cache_scope }}
+        cache-to: type=gha,mode=max,scope=${{ inputs.cache_scope }}
+
+    - name: Build and push webserver
+      if: steps.existing.outputs.webserver == '' && contains(format(' {0} ', inputs.targets), ' webserver ')
+      uses: docker/build-push-action@v7
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.containerfile }}
+        target: webserver
+        push: true
+        provenance: false
+        sbom: false
+        tags: ${{ inputs.image_repository }}/webserver:${{ inputs.sha }}
+        cache-from: type=gha,scope=${{ inputs.cache_scope }}
+
+    - name: Build and push daemon
+      if: steps.existing.outputs.daemon == '' && contains(format(' {0} ', inputs.targets), ' daemon ')
+      uses: docker/build-push-action@v7
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.containerfile }}
+        target: daemon
+        push: true
+        provenance: false
+        sbom: false
+        tags: ${{ inputs.image_repository }}/daemon:${{ inputs.sha }}
+        cache-from: type=gha,scope=${{ inputs.cache_scope }}
+
+    - name: Read the image digests
+      id: digests
+      shell: bash
+      env:
+        REPO: ${{ inputs.image_repository }}
+        SHA: ${{ inputs.sha }}
+        TARGETS: ${{ inputs.targets }}
+        HAD_CODE_SERVER: ${{ steps.existing.outputs.code_server }}
+        HAD_WEBSERVER: ${{ steps.existing.outputs.webserver }}
+        HAD_DAEMON: ${{ steps.existing.outputs.daemon }}
+      run: |
+        set -euo pipefail
+        for t in $TARGETS; do
+          d=$(gcloud artifacts docker images describe "$REPO/$t:$SHA" --format='value(image_summary.digest)')
+          if ! [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "::error::No digest for $t:$SHA"; exit 1; fi
+          key=${t//-/_}
+          echo "$key=$REPO/$t@$d" >> "$GITHUB_OUTPUT"
+          had_var="HAD_${key^^}"
+          if [ -n "${!had_var}" ]; then echo "source_$key=reused" >> "$GITHUB_OUTPUT"; else echo "source_$key=built" >> "$GITHUB_OUTPUT"; fi
+          echo "$t: $REPO/$t@$d"
+        done

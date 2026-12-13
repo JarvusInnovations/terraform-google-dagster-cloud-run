@@ -1,0 +1,113 @@
+# Roll a Dagster instance deployed by the Terraform module to new images by
+# digest, then read everything back and verify it.
+#
+# Finds what to roll with no list of names: the instance's service or services
+# and daemon worker pool by the names the module gives them (from name_prefix),
+# and every Cloud Run Job that runs an image input by the module's labels
+# (dagster-deployment, dagster-image, dagster-code-location). Fails before it
+# changes anything when the labels are missing (a module older than this
+# action). Rolls the services and worker pool first, all containers of a
+# service in one revision with all traffic sent to it, and only then the Jobs.
+# Only images change, plus DAGSTER_CURRENT_IMAGE on code-server containers and
+# Jobs; never a secret, never another setting, never tofu.
+#
+# Rolling back is rolling to an older commit's images. Needs gcloud
+# authenticated as the module's deploy_identity (or an identity with the same
+# grants) before it runs. Used by .github/workflows/deploy.yml.
+name: Dagster images (roll)
+description: Roll a Dagster instance's services, worker pool and labelled Jobs to new images by digest, and verify.
+
+inputs:
+  project:
+    description: Google Cloud project id of the instance.
+    required: true
+  region:
+    description: Cloud Run region of the instance.
+    required: true
+  name_prefix:
+    description: The module's name_prefix for the instance (the dagster-deployment label).
+    required: false
+    default: dagster
+  code_locations:
+    description: Space-separated code_locations keys to roll to the code-server image. Empty rolls every location the instance has.
+    required: false
+    default: ""
+  code_server_image:
+    description: code-server image by digest.
+    required: true
+  webserver_image:
+    description: webserver image by digest.
+    required: true
+  daemon_image:
+    description: daemon image by digest. May be empty when the instance runs no daemon.
+    required: false
+    default: ""
+  targets_file:
+    description: A targets file from an earlier `dagster_deploy.py find-targets`, so the roll moves exactly what was found before the build. Empty finds them now.
+    required: false
+    default: ""
+  state_dir:
+    description: Directory for targets.json and verify.json (the deploy report reads them). Empty means $RUNNER_TEMP/dagster-deploy.
+    required: false
+    default: ""
+
+outputs:
+  url:
+    description: The webserver's run.app URL, read back after the roll.
+    value: ${{ steps.verify.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Find what to roll
+      id: find
+      shell: bash
+      env:
+        SCRIPT: ${{ github.action_path }}/../../scripts/dagster_deploy.py
+        PROJECT: ${{ inputs.project }}
+        REGION: ${{ inputs.region }}
+        DEPLOYMENT: ${{ inputs.name_prefix }}
+        LOCATIONS: ${{ inputs.code_locations }}
+        TARGETS_FILE: ${{ inputs.targets_file }}
+        STATE: ${{ inputs.state_dir }}
+      run: |
+        set -euo pipefail
+        STATE=${STATE:-$RUNNER_TEMP/dagster-deploy}
+        mkdir -p "$STATE"
+        if [ -n "$TARGETS_FILE" ]; then
+          if [ "$(realpath "$TARGETS_FILE")" != "$(realpath -m "$STATE/targets.json")" ]; then cp "$TARGETS_FILE" "$STATE/targets.json"; fi
+        else
+          python3 "$SCRIPT" find-targets --project "$PROJECT" --region "$REGION" \
+            --deployment "$DEPLOYMENT" --code-locations "$LOCATIONS" --out "$STATE/targets.json"
+        fi
+
+    - name: Roll
+      shell: bash
+      env:
+        SCRIPT: ${{ github.action_path }}/../../scripts/dagster_deploy.py
+        PROJECT: ${{ inputs.project }}
+        REGION: ${{ inputs.region }}
+        CS: ${{ inputs.code_server_image }}
+        WS: ${{ inputs.webserver_image }}
+        DM: ${{ inputs.daemon_image }}
+        STATE: ${{ inputs.state_dir }}
+      run: |
+        STATE=${STATE:-$RUNNER_TEMP/dagster-deploy}
+        python3 "$SCRIPT" roll --project "$PROJECT" --region "$REGION" --targets "$STATE/targets.json" \
+          --code-server "$CS" --webserver "$WS" --daemon "$DM"
+
+    - name: Verify
+      id: verify
+      shell: bash
+      env:
+        SCRIPT: ${{ github.action_path }}/../../scripts/dagster_deploy.py
+        PROJECT: ${{ inputs.project }}
+        REGION: ${{ inputs.region }}
+        CS: ${{ inputs.code_server_image }}
+        WS: ${{ inputs.webserver_image }}
+        DM: ${{ inputs.daemon_image }}
+        STATE: ${{ inputs.state_dir }}
+      run: |
+        STATE=${STATE:-$RUNNER_TEMP/dagster-deploy}
+        python3 "$SCRIPT" verify --project "$PROJECT" --region "$REGION" --targets "$STATE/targets.json" \
+          --code-server "$CS" --webserver "$WS" --daemon "$DM" --out "$STATE/verify.json"
