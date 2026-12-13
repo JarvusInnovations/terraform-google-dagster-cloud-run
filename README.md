@@ -338,11 +338,38 @@ agent of the bucket's project (`bucket_project` in the decorator, default
 instance is down, consumable by the primary service account the code server
 runs as, its path in `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<NAME>` on the code
 server; and, in `on-demand` with the daemon sidecar only, a push subscription
-that wakes the instance. The wake is an unwrapped push (no `Content-Type`) of
+that wakes the instance (behind IAP, a relay instead; below). The wake is an
+unwrapped push (no `Content-Type`) of
 `POST <path_prefix>/graphql?query={__typename}`, a read-only query, with an
 OIDC token from the same invoker account `wake_schedules` uses
 (`wake_service_account_email`). With `ondemand_daemon = "none"` the plan fails:
 nothing would evaluate the sensor.
+
+**Behind IAP the wake is a relay.** With `iap_allowed_domain` set, IAP refuses
+the push's OIDC token (see [Schedules in on-demand mode](#schedules-in-on-demand-mode)),
+so the push subscription is not created. In `on-demand` with the daemon
+sidecar the module instead creates one Workflows workflow,
+`<name_prefix>-wake`, and per sensor one Eventarc trigger,
+`<name_prefix>-wake-<name>` (underscores become hyphens; a name too long for
+Eventarc's 63 characters is cut and ends in a hash), on the sensor's topic.
+Both run as the invoker account. The workflow asks IAM Credentials for a
+short-lived access token of that account (scopes `openid` and
+`userinfo.email`) and sends `GET <path_prefix>/server_info` with it; it retries
+429, 502, 503, 504, timeouts and connection errors up to three times, and a 401
+or 403 fails the execution at once (look in the workflow's executions). The
+invoker gets two more grants: `roles/workflows.invoker` on the **project**
+(Workflows has no per-workflow IAM, so it may start any workflow there) and
+`roles/iam.serviceAccountTokenCreator` on itself. Enable
+`eventarc.googleapis.com` and `workflows.googleapis.com` first (the module
+enables no APIs). On a real deployment, right after the APIs were enabled the
+trigger was refused with a 403 naming Pub/Sub for a few minutes, and the token
+grant took about three minutes to take effect: if the first apply fails there,
+apply again, and the first wake may fail until the grant lands (the event waits
+in the pull subscription for the next wake). The identity running `tofu apply`
+needs `iam.serviceAccounts.actAs` on the invoker account for the trigger and
+the workflow too. In projects created before April 2021 Pub/Sub's service agent
+may need `roles/iam.serviceAccountTokenCreator` on the invoker for Eventarc's
+delivery, as for the push.
 
 Before the first apply: enable `pubsub.googleapis.com`; the identity running
 `tofu apply` needs `iam.serviceAccounts.actAs` on the invoker account and
@@ -387,6 +414,7 @@ free tier):
 | One wake of the default no-SQL on-demand instance (1 vCPU / 2 GiB, ~2 min cold start + ~15 min idle window ≈ 1,020 s) | about $0.022 |
 | A file a few times a day (say 4 separate wakes a day, 120 a month) | about $2.70 a month, inside Cloud Run's free tier (240,000 vCPU-seconds, 450,000 GiB-seconds) if nothing else uses it |
 | A bucket busy all day (instance never idles 15 minutes) | about $58 a month (730 h × $0.079/h), the same as running that sizing always on |
+| Behind IAP, the relay per wake (an Eventarc delivery through its own subscription on the topic, and a Workflows execution of 3 internal steps) | one more Pub/Sub delivery per event; Workflows gives 5,000 internal steps a month free, then $0.01 per 1,000 ([Workflows pricing](https://cloud.google.com/workflows/pricing), read 2026-12-13), so about 1,600 wakes a month cost nothing |
 | `split` or `consolidated` | no wake; Pub/Sub only |
 
 Events that arrive while the instance is already up add nothing but Pub/Sub.
@@ -498,6 +526,18 @@ One change does show in an upgrade plan: the module-created logs bucket
 "enforced"`. Unless that was already enforced on the bucket or through an
 organization policy, the plan shows an **in-place update** of
 `google_storage_bucket.logs[0]`, not a replacement; objects are untouched.
+
+Behind IAP, a deployment with bucket sensors in `on-demand` sees each
+sensor's push wake subscription (`google_pubsub_subscription.bucket_sensor_wake`)
+**destroyed** and the relay **created** (`google_workflows_workflow.bucket_sensor_relay[0]`,
+`google_eventarc_trigger.bucket_sensor_relay["<name>"]`, and two grants). There
+is no `moved` block: the push subscription has no counterpart in the relay
+(Eventarc makes its own subscription), so nothing is the same object. No event
+is lost: the pull subscription holds them, and the next wake delivers them. If
+you built your own relay for this, keep it through that apply (a file then
+wakes the instance twice, which is harmless), check that a file wakes the
+instance through the module's relay, then remove yours. Deployments without
+IAP see no change.
 
 ## Cross-project shared instances
 
