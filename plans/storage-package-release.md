@@ -5,7 +5,7 @@ specs:
   - specs/deployment-kit.md
   - specs/module-interface.md
 awaits:
-  - "Maintainer decides to make the bucket state backend's repository public and publish it to PyPI, picks the package name, and registers the PyPI project or trusted publisher"
+  - "Maintainer picks the package name and registers the PyPI project or trusted publisher (publishing itself approved 2026-12-13)"
 issues: []
 ---
 

@@ -4,7 +4,7 @@ depends: [bucket-sensors, cloud-scheduler-schedules]
 specs:
   - specs/deployment-kit.md
 awaits:
-  - "Maintainer approves opening pull requests on dagster-io/community-integrations (a change from the 2026-07-07 decision of docs only, no ownership)"
+  - "Maintainer previews each compare link and pull request body before it is opened on dagster-io/community-integrations (opening approved 2026-12-13, a change from the 2026-07-07 decision of docs only)"
 issues: []
 ---
 
