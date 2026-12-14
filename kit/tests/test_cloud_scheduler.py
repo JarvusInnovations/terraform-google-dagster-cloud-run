@@ -264,6 +264,24 @@ def test_default_running_schedule_with_no_stored_state_fires(instance):
     assert fire(instance, "nightly", at(2026, 12, 12, 7, 1)).run_ids == []
 
 
+def test_forced_run_on_a_fresh_deployment_fires_the_latest_cron_time_once(instance):
+    """A Cloud Scheduler job run by hand hours after the cron time, before the
+    schedule has ever ticked (the README's quick start, step 9)."""
+    schedule = remote_schedule(instance, "nightly")
+    assert instance.get_instigator_state(schedule.get_remote_origin_id(), schedule.selector_id) is None
+
+    # 10:00 in New York: the latest due 02:00 (07:00 UTC) is 8 hours back.
+    first = fire(instance, "nightly", at(2026, 12, 12, 15, 0, 0))
+    assert len(first.run_ids) == 1
+    [run] = runs(instance, "nightly")
+    assert run.tags[SCHEDULED_EXECUTION_TIME_TAG] == "2026-12-12T07:00:00+00:00"
+
+    # Forced again before the next cron time: nothing, and no failure.
+    again = fire(instance, "nightly", at(2026, 12, 12, 15, 5, 0))
+    assert again.fired and again.run_ids == [] and not again.errors
+    assert len(runs(instance, "nightly")) == 1
+
+
 def test_default_running_schedule_switched_off_and_reset(instance, cloud):
     schedule = remote_schedule(instance, "nightly")
     instance.stop_schedule(schedule.get_remote_origin_id(), schedule.selector_id, schedule)
