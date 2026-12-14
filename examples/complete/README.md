@@ -39,9 +39,12 @@ them, and see the root README's
 for how they add up.
 
 **Status.** Each piece was proven on a real deployment, and the offline
-checks in this repository's CI build, plan and test this directory. The
-walk-through as a whole has not yet been run from an empty project; if a step
-does not work as written, please open an issue.
+checks in this repository's CI build, plan and test this directory. A
+newcomer followed this walk-through on a real project without a hostname or
+deploy on merge: the apply, a dropped file and a forced schedule all worked,
+and what they got stuck on is fixed here. The hostname, deploy on merge and
+browser sign-in have not yet been walked live; if a step does not work as
+written, please open an issue.
 
 ## What is in this directory
 
@@ -356,12 +359,16 @@ three minutes to take effect. If the first apply stops there, apply again
 
 **Then delete the three image lines from `terraform.tfvars`.** From now on
 each plan reads the images that run (`images_from = "live"` in `main.tf`), so
-a plan never rolls back what the deploy workflow rolled:
+a plan never rolls back what the deploy workflow rolled. This works with or
+without the deploy identity:
 
 ```sh
-tofu plan -concise   # should plan no image change
-tofu output images   # each image's source: "live"
+tofu plan -concise    # no resource change; only the images output, "given" -> "live"
+tofu apply -concise   # changes no resource; it records the outputs
+tofu output images    # each image's source: "live"
 ```
+
+`tofu output` reads the state, so it shows `live` only after that apply.
 
 ## 7. Deploy on merge
 
@@ -454,21 +461,67 @@ To let in more accounts than the domain, grant
 or with `google_iap_web_cloud_run_service_iam_member` in `tf/` (accounts
 outside the organization need a custom OAuth client, as in step 1).
 
+**Without a browser.** Behind IAP an ID token does not get you in, so a
+script can check the gate and the logs, not the UI itself. A request with no
+credentials must be sent to Google sign-in, and it wakes nothing:
+
+```sh
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "$(tofu -chdir=tf output -raw dagster_url)/"
+# 302 https://accounts.google.com/...
+```
+
+The service's logs show the rest while the instance is up: the code server
+loaded the definitions, and the daemon evaluates the sensor about every 30
+seconds (which means the `pipeline` location loaded and `landing_files` is
+on). `daily_report` shows in the tick Job's log when it fires (step 10).
+
+```sh
+LOGS=(--project="$PROJECT" --billing-project="$PROJECT" --freshness=1h --format='value(timestamp,textPayload)')
+SERVICE='resource.type="cloud_run_revision" AND resource.labels.service_name="'"$NAME_PREFIX"'"'
+gcloud logging read "${LOGS[@]}" --limit=1 "$SERVICE AND \"Started Dagster code server for module my_pipeline.definitions\""
+gcloud logging read "${LOGS[@]}" --limit=3 "$SERVICE AND \"Checking for new runs for sensor: landing_files\""
+```
+
+`--billing-project` matters when `gcloud` uses Application Default
+Credentials or a token file: Cloud Logging's read quota is then charged to
+the credentials' quota project, which may be another project shared with
+other tools, and a `429 RESOURCE_EXHAUSTED` naming that other project means
+exactly this. The flag charges `PROJECT` instead. Every log command below
+carries it.
+
 ## 10. Try it
 
-Wait until the instance is at zero (about 15 minutes after your last request;
-the root README's ["Check it without the UI"](../../README.md#9-try-it) says
-how to tell), then copy any file under `incoming/` in your bucket:
+**Wait until the instance is at zero.** Cloud Run keeps an idle instance for
+up to 15 minutes after its last request, and any request restarts that
+window, so stop polling the service. It is at zero when the daemon's
+shutdown line is newer than your last request (in the walk-through it came
+15 minutes and 6 to 8 seconds after it):
+
+```sh
+gcloud logging read "${LOGS[@]}" --limit=1 "$SERVICE AND \"Received interrupt, shutting down daemon threads\""
+gcloud logging read --project="$PROJECT" --billing-project="$PROJECT" --freshness=1h --limit=3 \
+  --format='value(timestamp,httpRequest.requestUrl)' "$SERVICE AND log_id(\"run.googleapis.com/requests\")"   # your last requests
+```
+
+Then copy any file under `incoming/` in your bucket:
 
 ```sh
 gcloud storage cp ./some-file "gs://<LANDING_BUCKET>/incoming/"
 ```
 
 The bucket's notification goes to the sensor's topic; behind IAP an Eventarc
-trigger starts the wake workflow, which wakes the instance; the
-`landing_files` tick shows in the UI and one run of `ingest_file` launches in
-the run-worker Job, logging `ingesting gs://…`. A redelivered event launches
-no second run.
+trigger starts the wake workflow (`<name_prefix>-wake`), which wakes the
+instance; the daemon evaluates `landing_files`, and one run of `ingest_file`
+launches in the run-worker Job. In the walk-through the run succeeded 53.5
+seconds after the upload began. A redelivered event launches no second run.
+To see each part:
+
+```sh
+gcloud workflows executions list "$NAME_PREFIX-wake" --location="$REGION" --project="$PROJECT" --limit=3
+gcloud run jobs executions list --job="$NAME_PREFIX-run-worker-pipeline" --region="$REGION" --project="$PROJECT"
+gcloud logging read "${LOGS[@]}" --limit=3 \
+  'resource.type="cloud_run_job" AND resource.labels.job_name="'"$NAME_PREFIX"'-run-worker-pipeline" AND "ingesting gs://"'
+```
 
 `daily_report` fires at 6:00 New York time without waking anything until its
 run is queued. To fire it now, run its Cloud Scheduler job by hand:
@@ -480,12 +533,20 @@ gcloud scheduler jobs run \
 ```
 
 The tick Job fires the latest due 6:00 not yet fired, queues one run and wakes
-the instance through IAP, and the run logs
-`daily report: launched by schedule daily_report for …`. A second forced run
-before the next 6:00 launches nothing, which is not a failure (root README,
+the instance through IAP (in the walk-through the run succeeded 49.6 seconds
+after the trigger). The run logs
+`daily report: launched by schedule daily_report for <time>`, with the
+scheduled time in UTC: 6:00 New York time shows as `T11:00` in winter (`T10:00`
+in summer). Forced between midnight and 6:00 New York time, it fires the
+previous day's 6:00. A second forced run before the next 6:00 launches
+nothing, which is not a failure (root README,
 [Schedules on Cloud Scheduler](../../README.md#schedules-on-cloud-scheduler)).
-The root README's ["Check it without the UI"](../../README.md#9-try-it) has the
-commands to check each part from the logs, with the Job names above.
+
+```sh
+gcloud run jobs executions list --job="$NAME_PREFIX-tick-pipeline" --region="$REGION" --project="$PROJECT"
+gcloud logging read "${LOGS[@]}" --limit=3 \
+  'resource.type="cloud_run_job" AND resource.labels.job_name="'"$NAME_PREFIX"'-run-worker-pipeline" AND "daily report: launched by schedule"'
+```
 
 ## 11. Tear it down
 
