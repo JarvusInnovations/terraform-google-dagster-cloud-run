@@ -55,7 +55,19 @@ To be written first: "No SQL database" in
 
 ## Notes
 
-(Populated during the work.)
+- Version clash, found by a newcomer's walk-through (2026-12-13), not
+  resolved yet: `kit/pyproject.toml` asks for `dagster>=1.13.33`, while the
+  backend's first build pins `dagster==1.13.31` (and `dagster-gcp==0.29.31`)
+  exactly, so the two cannot be installed together until one moves. The
+  walk-through ran the kit's tests on 1.13.31 and they passed (85 tests at the
+  time). The release should pin a range, not one version, and the kit's floor
+  should not sit above it; the README then states the Dagster range each
+  module release and the backend are tested with.
+- The same walk-through installed the backend from a vendored wheel as a uv
+  path source. `kit/Containerfile` copies only `pyproject.toml` and `uv.lock`
+  before its dependency `uv sync`, so a path source is missing there; the
+  walk-through added `COPY vendor/ ./vendor/` before that sync. Moot once the
+  package installs from the public index.
 
 ## Follow-ups
 
