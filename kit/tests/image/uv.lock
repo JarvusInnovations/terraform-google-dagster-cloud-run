@@ -463,6 +463,20 @@ wheels = [
 ]
 
 [[package]]
+name = "dagster-gcs-storage"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "dagster" },
+    { name = "dagster-gcp" },
+    { name = "google-cloud-storage" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/83/a7/0fde20266abbaeb992cf9f4d66a638a5825d156fe604f6d5ad371dbd739a/dagster_gcs_storage-0.1.0.tar.gz", hash = "sha256:026511f9cb9940a2687cf5cc0f9d3904b70c97ae67a22b22c2ae1f4152215082", size = 98496, upload-time = "2026-12-14T04:00:45.025Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2b/1f/eb6e0cda8769bd1f2d149d30ad1237071ae259c9ddb3e7ad8433a91bdb4d/dagster_gcs_storage-0.1.0-py3-none-any.whl", hash = "sha256:8bd2bc5a233ecab2699347c56d9e17ae86928ae0e17fdfd3c5d548f9a974622f", size = 99143, upload-time = "2026-12-14T04:00:43.673Z" },
+]
+
+[[package]]
 name = "dagster-graphql"
 version = "1.13.33"
 source = { registry = "https://pypi.org/simple" }
@@ -1117,6 +1131,7 @@ dependencies = [
     { name = "dagster" },
     { name = "dagster-contrib-gcp" },
     { name = "dagster-gcp" },
+    { name = "dagster-gcs-storage" },
     { name = "dagster-webserver" },
     { name = "google-cloud-pubsub" },
     { name = "google-cloud-scheduler" },
@@ -1127,6 +1142,7 @@ requires-dist = [
     { name = "dagster", specifier = ">=1.13.33" },
     { name = "dagster-contrib-gcp", specifier = ">=0.0.10" },
     { name = "dagster-gcp", specifier = ">=0.29.33" },
+    { name = "dagster-gcs-storage", specifier = "==0.1.0" },
     { name = "dagster-webserver", specifier = ">=1.13.33" },
     { name = "google-cloud-pubsub", specifier = ">=2.44.1" },
     { name = "google-cloud-scheduler", specifier = ">=2.21.0" },
