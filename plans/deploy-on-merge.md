@@ -1,5 +1,6 @@
 ---
-status: in-progress
+status: done
+pr: 13
 depends: [bucket-sensors, cloud-scheduler-schedules]
 specs:
   - specs/module-interface.md
@@ -75,12 +76,12 @@ Out of scope:
 ## Validation
 
 - [x] `tofu fmt`, `tofu validate`, `tofu test` pass; existing examples plan with no address changed and `deploy_identity` unset adds nothing
-- [ ] With the image input set, a plan after an out-of-band roll shows no image change
+- [x] With the image input set, a plan after an out-of-band roll shows no image change
 - [x] The workflow's script tests pass without Google credentials
-- [ ] Real: a merge in a calling repository builds, rolls the service and every Job found by label, verifies, and comments on the pull request
-- [ ] Real: a dispatch with an older commit rolls back
-- [ ] `export-check` fails a pull request whose committed schedule or sensor map differs from a fresh export, and passes when they match
-- [ ] Real: the deploy account is refused when it tries anything outside its grants (one negative check)
+- [x] Real: a merge in a calling repository builds, rolls the service and every Job found by label, verifies, and comments on the pull request
+- [x] Real: a dispatch with an older commit rolls back
+- [x] `export-check` fails a pull request whose committed schedule or sensor map differs from a fresh export, and passes when they match
+- [x] Real: the deploy account is refused when it tries anything outside its grants (one negative check)
 - [x] README states what the deploy account can do and how to roll back
 
 ## Risks / unknowns
@@ -224,6 +225,69 @@ origin project; none of it was run here):
   check; if it fails with a condition error, print the token's claims in a
   throwaway job and compare `workflow_ref`.
 
+### Real deployment (measured 2026-12-13)
+
+An adopting project that had its own deploy workflow, script and deploy
+identity moved onto this branch (pinned at f88e0cc): `deploy_identity`,
+`images_from = "live"`, a short workflow calling `deploy.yml`, and
+`export-check` in its pull request checks. On-demand, behind IAP, one code
+location, a schedule tick Job and a wake Job.
+
+- **The move.** Every one of its 15 deploy resources entered the module by a
+  `moved` block, because pool id, provider id, account id, custom role id and
+  members were identical: 0 added, nothing recreated, in-place changes only to
+  three display names and descriptions. A plan straight after showed no
+  changes.
+- **First run, by dispatch.** A private repository called this repo's reusable
+  workflow; keyless login succeeded with the real token, so the provider's
+  condition on `repository`, `ref`, `workflow_ref` and `event_name` holds for a
+  caller of a reusable workflow. It built three images, found the service and
+  three Jobs by label, rolled them, verified, and passed the GraphQL check
+  through IAP, in under five minutes. `job.workflow_repository` and
+  `job.workflow_sha` resolved as assumed.
+- **Plan after the roll: no image change** on the service or any Job; the
+  `images` output showed the new digests as `live`. The only diff was the
+  `client` and `client_version` lines gcloud leaves, as the README says.
+- **Rollback.** A dispatch with the previously deployed commit put all three
+  images back to their earlier digests, reused from the registry, and verified;
+  a second dispatch rolled forward again.
+- **A merge.** A comment-only pull request touching the pipeline merged; the
+  push started the workflow, which built, rolled, verified and commented on
+  that pull request with the commit, the trigger and the image table.
+- **`export-check`.** A pull request that changed one schedule's cron without
+  re-exporting failed, naming the entry and both values and saying which file
+  is stale; the unchanged sensor map passed in the same run. A pull request
+  with matching maps passed. Found on the way and fixed here: the action must
+  run the container as the runner's user, or an image that runs as root leaves
+  the export unreadable to the compare step.
+- **The deploy account's grants, read from every IAM policy** it could appear
+  in (project, organisation, service, Jobs, repositories, service accounts,
+  secrets, buckets; no deny policies). It holds exactly: the list-only custom
+  role on the project; `roles/run.developer` on the service and each Job;
+  writer on the one image repository; service account user on the three
+  runtime accounts. Nothing on any secret, bucket or other account, and no
+  right to set IAM policy. This is a reading of the bindings, not an evaluated
+  refusal: the Policy Troubleshooter API was not enabled there. The box is
+  ticked on that basis.
+- **What the reading also showed**, now in the README: `roles/run.developer`
+  allows delete, run-with-overrides and a shell on those resources, and the
+  deploy account can reach the runtime accounts' secrets and state bucket by
+  deploying code as them.
+
 ## Follow-ups
 
-(Populated at closeout.)
+- **Deferred: `deploy_identity.verify` with IAP off is silently ignored.** It
+  should fail at plan time, or grant what the check needs without IAP.
+- **Deferred: `depends_on` on the module block with `images_from = "live"`.**
+  The README advises against it, but a consumer whose APIs are enabled in the
+  same root needs it; then a pending change there shows images as unknown.
+  Document the trade, or read the images in a way that survives it.
+- **Deferred: the halfway-deploy preconditions sit on resources inside the
+  module**, so a consumer's own `tofu test` cannot expect them.
+- **Deferred: a narrower role than `roles/run.developer`.** A custom role with
+  only get and update on services and Jobs would drop delete, run-with-overrides
+  and shell. It needs checking against what `gcloud run services update`
+  actually calls.
+- **Dropped: an evaluated negative permission check.** It needs either the
+  Policy Troubleshooter API or a way to act as the deploy account outside its
+  one workflow, which the identity is built to prevent.

@@ -490,8 +490,11 @@ workflow file), image_repository (an Artifact Registry repository id), verify
 - With `verify = true` and IAP on, IAP access on the service, so the workflow
   can ask the new revision a read-only GraphQL question after the roll.
 
-It cannot apply Terraform, read or change a secret, change any setting but the
-image references, or touch another instance. Outputs: the provider's full name
+It holds no grant to apply Terraform, to read or change a secret, or on another
+instance, and the workflow changes nothing but the image references. The role
+that allows an image update (`roles/run.developer`, on each resource) allows
+more on those resources than the workflow uses, and code it deploys runs as the
+instance's own accounts; the README states both plainly. Outputs: the provider's full name
 and the account's email, the two values the calling workflow needs.
 `deploy_identity` implies nothing about `images_from`; a consumer that sets one
 almost always sets the other, and the README says so.

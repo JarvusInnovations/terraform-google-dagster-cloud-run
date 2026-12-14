@@ -612,6 +612,15 @@ bucket, or touch another instance's resources. The code it deploys runs as the
 instance's own accounts, with what they are granted: deploying is the same
 trust as merging to a deploying branch.
 
+Two things to read plainly. `roles/run.developer` is the narrowest predefined
+role that can update an image, and on those same resources it also allows
+deleting them, running a Job with a command or environment override, and
+opening a shell in a running instance; it does not allow changing who has
+access. And "no secret grant" means no direct one: an identity that can change
+what a service or Job runs can run code as that resource's account, and so
+reach whatever that account can (its secrets, the state bucket). That is true
+of any deploy identity.
+
 ### Bootstrap
 
 1. Create an Artifact Registry Docker repository for the images (outside this
