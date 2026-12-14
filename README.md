@@ -653,6 +653,46 @@ project needed no grant beyond what the module makes (measured without IAP,
 `plans/bucket-sensors.md`). Grant
 the run worker access to the bucket with `bucket_grants` as usual.
 
+**The bucket must exist before the apply, and the module never creates it.**
+The module creates a notification on the bucket, and creating a notification
+on a bucket that does not exist fails the apply. Create it outside Terraform
+first (`gcloud storage buckets create gs://<bucket> --location=<region>`),
+or in the same root module. In the same root module, Terraform must know the
+notification waits for the bucket, but the bucket's name reaches the module
+only as a string from the exported JSON, so nothing links the two. Route the
+exported name through the bucket resource, which gives every module resource
+that reads `bucket_sensors` a dependency on it:
+
+```hcl
+resource "google_storage_bucket" "landing" {
+  name                        = "my-landing-bucket" # the bucket= in your @bucket_sensor
+  location                    = var.region
+  uniform_bucket_level_access = true
+}
+
+locals {
+  bucket_sensors = {
+    for name, sensor in var.bucket_sensors : name => merge(sensor, {
+      bucket = sensor.bucket == google_storage_bucket.landing.name ? google_storage_bucket.landing.name : sensor.bucket
+    })
+  }
+}
+
+module "dagster" {
+  # ...
+  bucket_sensors = local.bucket_sensors
+}
+```
+
+Prefer this to `depends_on = [google_storage_bucket.landing]` on the module
+block: that makes every resource and data source in the module wait for the
+bucket, defers the module's plan-time reads while the bucket has a pending
+change, and does not work with `images_from = "live"` (see
+[What `images_from = "live"` does](#what-images_from--live-does)). A bucket
+created this way is destroyed with the rest; like the module's own buckets
+(`force_destroy` defaults to `false`), it must be empty first (see
+[Tearing it down](#tearing-it-down)).
+
 **Delivery is at least once.** A redelivered event yields the same `run_key`,
 so Dagster launches no second run. The sensor acknowledges a batch only after
 your function handled all of it; on an error nothing is acknowledged and the
