@@ -53,8 +53,8 @@ the only one laid out as the consumer's own repository rather than a Terraform
 root alone: copied whole, it is a project that deploys. It combines the
 headline pieces: `on-demand` with no SQL database (`dagster-gcs-storage` from
 PyPI and a state bucket), Google sign-in through IAP with an optional custom
-hostname, one schedule on Cloud Scheduler, one bucket sensor, and deploy on
-merge through a caller of `.github/workflows/deploy.yml` pinned at a release
+hostname, one Dagster-native schedule fired by GCP-native Cloud Scheduler, one
+GCP-native bucket sensor, and deploy on merge through a caller of `.github/workflows/deploy.yml` pinned at a release
 tag (an example file inside the directory, not a workflow of this repository).
 Its Terraform root is `examples/complete/tf/`. It depends on nothing private:
 this repository, PyPI and public base images. Its README is the walk-through
