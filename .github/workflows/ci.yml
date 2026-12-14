@@ -302,15 +302,17 @@ jobs:
 
       # Plans the documented terraform.tfvars.example as given. The example's
       # generated bucket sensor reads the Cloud Storage service agent at plan,
-      # which needs real credentials, so it is emptied here; the example's mocked
-      # tofu test plans it instead.
+      # which needs real credentials, so it is emptied here (and with it the
+      # sensor bucket the example creates); the example's mocked tofu test plans
+      # both instead, and the placeholder bucket name the plan refuses.
       - name: On-demand no-SQL plan succeeds
         working-directory: examples/ondemand-no-sql
         run: |
           tofu init -backend=false -input=false
           tofu plan -input=false -var-file=terraform.tfvars.example \
             -var 'wake_schedules=["55 5 * * *"]' \
-            -var 'bucket_sensors={}'
+            -var 'bucket_sensors={}' \
+            -var 'labels={env="ci"}'
 
       - name: Single-instance modes reject two code locations (precondition)
         working-directory: examples/consolidated-starter

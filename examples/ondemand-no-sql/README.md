@@ -85,7 +85,8 @@ wake_time_zone = "America/New_York"
 
 [`my_pipeline/definitions.py`](my_pipeline/definitions.py) declares one
 bucket sensor, `landing_files`: an object landing under `incoming/` in
-`my-landing-bucket` (replace it with yours) starts one run of `ingest_file`.
+`my-landing-bucket` (replace it with yours; `main.tf` creates it) starts one
+run of `ingest_file`.
 That decorator is the only place the sensor is declared.
 [`bucket_sensors.auto.tfvars.json`](bucket_sensors.auto.tfvars.json) is what
 the kit's export writes from it, and `main.tf` passes it to the module as
@@ -109,11 +110,18 @@ launcher's `pipeline: <name_prefix>-run-worker-pipeline` and the scheduler's
 `name_prefix: <name_prefix>`. The schedules and bucket sensors come from the
 generated `*.auto.tfvars.json` files, which `tofu` loads on its own.
 
-The sensor's bucket (`my-landing-bucket` in the example's definitions) must
-exist before `tofu apply`: the module creates its notification but never the
-bucket. See the root README's
-["Bucket sensors"](../../README.md#bucket-sensors) for creating it in this
-root module.
+The sensor's bucket must exist before `tofu apply` (the module creates its
+notification but never the bucket), so `main.tf` creates it: one
+`google_storage_bucket.sensor` per bucket named in
+`bucket_sensors.auto.tfvars.json`, private and in `region`, whose name it
+passes on to the module through a `locals` map so the notification waits for
+the bucket. The name is typed once, as `LANDING_BUCKET` in
+`my_pipeline/definitions.py`; the plan fails while it is still the
+placeholder `my-landing-bucket`. Only the apply needs the bucket; the plan
+reads nothing from it. For a bucket that already exists, set
+`create_sensor_buckets = false`. `labels` labels it and everything the module
+creates that takes labels. See the root README's
+["Bucket sensors"](../../README.md#bucket-sensors).
 
 Once applied, the UI is private; reach it with
 `gcloud run services proxy <name_prefix> --region=<region>` (the service is

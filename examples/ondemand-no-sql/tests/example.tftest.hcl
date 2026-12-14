@@ -1,6 +1,8 @@
 # Offline test (mocked providers, no credentials): the example plans with the
 # bucket_sensors.auto.tfvars.json and schedules.auto.tfvars.json its definitions
-# export (kit/tests checks each file is what the export writes).
+# export (kit/tests checks each file is what the export writes), creates the
+# sensor's bucket in the root module, and refuses the definitions' placeholder
+# bucket name.
 
 mock_provider "google" {
   mock_resource "google_service_account" {
@@ -39,8 +41,18 @@ variables {
   }
 }
 
+run "the_placeholder_sensor_bucket_fails_the_plan" {
+  command = plan
+
+  expect_failures = [google_storage_bucket.sensor]
+}
+
 run "plans_with_the_exported_bucket_sensor" {
   command = plan
+
+  variables {
+    create_sensor_buckets = false # the bucket exists already
+  }
 
   assert {
     condition = (
@@ -52,8 +64,40 @@ run "plans_with_the_exported_bucket_sensor" {
   }
 }
 
+run "creates_the_sensor_bucket_and_passes_its_name_through" {
+  command = plan
+
+  variables {
+    bucket_sensors = {
+      landing_files = {
+        bucket             = "example-landing-bucket"
+        code_location      = "pipeline"
+        event_types        = ["OBJECT_FINALIZE"]
+        object_name_prefix = "incoming/"
+      }
+    }
+    labels = { env = "test" }
+  }
+
+  assert {
+    condition = (
+      keys(google_storage_bucket.sensor) == ["example-landing-bucket"] &&
+      google_storage_bucket.sensor["example-landing-bucket"].project == "example-project" &&
+      google_storage_bucket.sensor["example-landing-bucket"].location == "us-central1" &&
+      google_storage_bucket.sensor["example-landing-bucket"].labels["env"] == "test" &&
+      local.bucket_sensors["landing_files"].bucket == "example-landing-bucket" &&
+      keys(module.dagster.bucket_sensor_subscriptions) == ["landing_files"]
+    )
+    error_message = "The example creates the exported sensor's bucket, labelled, and passes its name to the module through the bucket resource."
+  }
+}
+
 run "plans_with_the_exported_schedule" {
   command = plan
+
+  variables {
+    create_sensor_buckets = false
+  }
 
   assert {
     condition = (

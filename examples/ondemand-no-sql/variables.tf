@@ -80,3 +80,15 @@ variable "schedules" {
   }))
   default = {}
 }
+
+variable "create_sensor_buckets" {
+  description = "Create the buckets the bucket sensors watch (named in bucket_sensors.auto.tfvars.json) in this root module. false when they already exist"
+  type        = bool
+  default     = true
+}
+
+variable "labels" {
+  description = "Labels for every resource that takes them: the module's and the sensor buckets"
+  type        = map(string)
+  default     = {}
+}

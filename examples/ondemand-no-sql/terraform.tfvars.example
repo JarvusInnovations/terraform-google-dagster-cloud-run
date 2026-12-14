@@ -6,7 +6,9 @@
 #
 # The bucket sensors and schedules are not set here: the kit's exports write
 # them into bucket_sensors.auto.tfvars.json and schedules.auto.tfvars.json,
-# which tofu loads on its own.
+# which tofu loads on its own. main.tf creates the bucket each sensor watches,
+# by the name in that file; set create_sensor_buckets = false below if it
+# exists already.
 
 project_id = "my-project"
 region     = "us-central1"
@@ -29,3 +31,7 @@ code_locations = {
     run_worker_memory = "2Gi"
   }
 }
+
+# Optional.
+# create_sensor_buckets = false            # the sensor's bucket exists already
+# labels                = { env = "dev" }  # on every resource that takes labels
