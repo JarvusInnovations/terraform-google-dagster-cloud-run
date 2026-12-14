@@ -34,7 +34,7 @@ and newcomers have followed it to a working deployment.
 
 ### How the cost at rest stays this low, and what it costs you
 
-Three things keep nothing running between uses:
+Four things keep nothing running between uses:
 
 - **Scale to zero.** `on-demand` puts the webserver, daemon and code server
   in one Cloud Run service with no minimum instance. Each run executes in its
@@ -42,22 +42,33 @@ Three things keep nothing running between uses:
 - **No database.** Dagster's runs, event log and schedule state live in a
   bucket through `dagster-gcs-storage`, so there is no Cloud SQL instance to
   pay for by the hour.
-- **Wakes from outside.** The daemon runs only while the instance is up, so
-  the two triggers that must work unattended do not depend on it. A schedule
-  is fired by Cloud Scheduler through a short tick Job, which wakes the
-  instance only when it queues a run. A bucket sensor's bucket announces each
-  file through Pub/Sub, which wakes the instance (behind IAP, through an
-  Eventarc trigger and a small workflow).
+- **Schedule automation.** Schedules stay fully Dagster-native: you declare
+  an ordinary Dagster schedule, and its history, next tick and UI toggle work
+  as usual. Each one is synced to a GCP-native Cloud Scheduler job, which
+  fires it through a short tick Job with the instance at zero and wakes the
+  instance only when the tick queues a run.
+- **Sensor automation.** A Dagster-native sensor is evaluated by the Dagster
+  daemon, and with no full-time daemon it runs only while the instance happens
+  to be up. So the kit provides GCP-native bucket sensors instead: the bucket
+  announces each file through Pub/Sub, and that wakes the instance (behind
+  IAP, through an Eventarc trigger and a small workflow). The wake brings up
+  the daemon sidecar for Cloud Run's idle window, and the daemon evaluates the
+  sensor, which pulls the file's event from its subscription and launches the
+  run. The daemon has to be part of the instance, but it never has to run
+  around the clock.
 
 The tradeoffs:
 
+- **Dagster-native sensors need an always-on daemon.** A Dagster-native
+  sensor (a custom `@sensor`, asset, multi-asset, run status or run failure
+  sensors, automation conditions), and backfills, advance only while someone
+  has the UI open or a wake keeps the instance up (Cloud Run's idle window,
+  about 15 minutes). For them to work as designed, run an always-on mode
+  ([Deployment modes](#deployment-modes)). A queued run waits for the next
+  wake.
 - **Cold start.** A woken instance takes a minute or two before it serves
   or starts a run. In the walk-throughs, a dropped file's run finished about
   50 seconds after the upload.
-- **Nothing else fires at zero.** Any other sensor, automation or backfill
-  advances only while someone has the UI open or a wake keeps the instance
-  up (Cloud Run's idle window, about 15 minutes). A queued run waits for the
-  next wake.
 - **A busy bucket defeats it.** Every event restarts the idle window, so a
   bucket written to more often than about every 15 minutes keeps the
   instance up all day. That costs about what an always-on instance does.
@@ -68,15 +79,17 @@ The tradeoffs:
 - **A missed schedule tick is gone.** A tick that fails past the schedule's
   next cron time is not run late. Dagster fires only the latest missed time.
 
-**Sensor types in `on-demand`**, with the daemon sidecar (with
-`ondemand_daemon = "none"` no sensor runs at all):
+**Automation types in `on-demand`.** All of these assume the daemon sidecar
+(`ondemand_daemon = "sidecar"`, the default). With `ondemand_daemon = "none"`
+nothing evaluates a sensor, and a plan with bucket sensors fails; schedules
+still fire, with Dagster's default run coordinator.
 
-| Sensor type | Fires with the instance at zero? | Status |
+| Type | Fires with the instance at zero? | Status |
 | --- | --- | --- |
-| Bucket sensor (the kit's `bucket_sensor`), `OBJECT_FINALIZE` (new or overwritten object, the default) | Yes: the bucket's notification wakes it | Proven on real deployments, without IAP and behind IAP |
-| Bucket sensor, `OBJECT_METADATA_UPDATE`, `OBJECT_DELETE`, `OBJECT_ARCHIVE` | Yes, by the same notification | Covered by the kit's unit tests and the module's mocked tests; not tested on a real deployment |
-| Schedules (not a sensor, listed for comparison), through Cloud Scheduler | Yes | Proven on real deployments |
-| Any other Dagster sensor: a custom `@sensor`, asset and multi-asset sensors, run status and run failure sensors, automation conditions | No: evaluated only while the instance is up | Not tested with this module or the bucket storage backend |
+| GCP-native bucket sensor (the kit's `bucket_sensor`), `OBJECT_FINALIZE` (new or overwritten object, the default) | Yes: the bucket's notification wakes the instance | Proven on real deployments, without IAP and behind IAP |
+| GCP-native bucket sensor, `OBJECT_METADATA_UPDATE`, `OBJECT_DELETE`, `OBJECT_ARCHIVE` | Yes, by the same notification | Covered by the kit's unit tests and the module's mocked tests; not tested on a real deployment |
+| Dagster-native schedule, fired through Cloud Scheduler | Yes | Proven on real deployments |
+| Dagster-native sensors: a custom `@sensor`, asset and multi-asset sensors, run status and run failure sensors, automation conditions | No: evaluated only while the instance is up | Not tested with this module or the bucket storage backend |
 | Sensors that add dynamic partitions | n/a | Not supported by the bucket storage backend |
 
 **Pieces without this module:** the no-database storage backend is its own
@@ -805,11 +818,11 @@ wakes.
 
 ### Schedules on Cloud Scheduler
 
-A Dagster schedule can fire from Cloud Scheduler with no daemon and, in
-`on-demand`, with the instance at zero. It stays an ordinary Dagster schedule:
-the tick and the run are written as the daemon writes them, the UI shows its
-history and next tick, and the UI toggle switches it on and off. It works the
-same in every mode.
+A Dagster-native schedule can fire from GCP-native Cloud Scheduler with no
+daemon and, in `on-demand`, with the instance at zero. It stays an ordinary
+Dagster schedule: the tick and the run are written as the daemon writes them,
+the UI shows its history and next tick, and the UI toggle switches it on and
+off. It works the same in every mode.
 
 **Declare it once, in Python**, as any Dagster schedule. **Export it at deploy
 time** from the code-server image you just built, with the kit's
@@ -919,9 +932,11 @@ Measure yours in the tick Job's execution history.
 
 ### Bucket sensors
 
-A bucket sensor starts a run when a file lands in a Cloud Storage bucket, with
-nobody opening the UI and no timer. It works in every mode; in `on-demand` the
-bucket's own notification wakes the instance.
+A GCP-native bucket sensor starts a run when a file lands in a Cloud Storage
+bucket, with nobody opening the UI and no timer. It works in every mode; in
+`on-demand` the bucket's own notification wakes the instance, and the daemon
+sidecar the wake brings up evaluates the sensor. A Dagster-native sensor
+would see nothing until something else woke the instance.
 
 **Declare it once, in Python**, with the kit's decorator
 ([`kit/bucket_sensor.py`](kit/bucket_sensor.py), copied to your build context
