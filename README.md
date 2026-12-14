@@ -750,7 +750,45 @@ instance sets, for example, `name_prefix = "dagster-demo"`. The prefix is also
 the primary service account ID, so it must be 6–20 characters. Run-worker
 Job names become `<name_prefix>-run-worker-<key>`; update the
 `job_name_by_code_location` map in your `dagster.yaml` to match (see the
-`run_worker_job_names` output).
+`run_worker_job_names` output). With the kit's scheduler switch on, also set
+the scheduler's `name_prefix` in `dagster.yaml`.
+
+Names keep two instances apart; grants do not entirely. Some of what the
+module grants applies to the whole project, so one instance's accounts can
+reach the other's resources. Read [Project-wide grants](#project-wide-grants)
+before sharing a project, and use one project per instance where that
+matters.
+
+## Project-wide grants
+
+Most of the module's grants are made on one resource: a bucket, a secret, a
+service, a Job, a service account. These are the ones made on the **whole
+project**, because the permission cannot be granted on anything narrower or
+because the module does not narrow it yet. Each applies to every resource of
+its kind in the project, including another Dagster instance's and resources
+that have nothing to do with Dagster.
+
+| Grant | To | When | What it lets that account do across the project |
+| --- | --- | --- | --- |
+| `roles/run.developer` | the primary account (`<name_prefix>@…`, which the webserver, daemon and code server run as) | always | What it is for: launching and cancelling run-worker Jobs. What it also allows, on **every** Cloud Run service, Job and worker pool in the project: read their configuration (images, plain environment values), delete them, run any Job with argument and environment overrides, cancel executions, and open a shell in running instances. It cannot change who has access, and deploying a new revision also needs `iam.serviceAccounts.actAs` on the resource's account, which the module grants only on its own run-worker accounts |
+| `roles/cloudsql.client` | the primary account and every run-worker account | with Cloud SQL | Connect to any Cloud SQL instance in the project (logging in still needs that database's credentials) |
+| custom role `<name_prefix>_schedule_toggle` (`cloudscheduler.jobs.get`, `list`, `pause`, `enable`) | the primary account, and each run-worker account of a location with schedules | with `schedules`, unless `schedule_pause_role = false` | See, pause and resume any Cloud Scheduler job in the project. It cannot create, change or delete one. Cloud Scheduler has no per-job IAM |
+| `roles/workflows.invoker` | the wake invoker account (`wake_service_account_email`) | (unreleased) `on-demand` with the daemon sidecar, IAP and bucket sensors | Start any Workflows workflow in the project (it runs as the workflow's own account). Workflows has no per-workflow IAM |
+| custom role `<name_prefix>_deploy_list_jobs` (`run.jobs.list`) | the deploy account | (unreleased) with `deploy_identity` | List every Cloud Run Job in the project. It changes nothing |
+
+**Two instances in one project.** Instance A's primary account can delete
+instance B's service, Jobs and worker pool, run B's run-worker Jobs with
+overridden arguments (the Job sets no command and the kit's images no
+entrypoint, so that is any command), and open a shell in B's running
+instance. Running a Job
+or opening a shell runs code as **B's** accounts, so it reaches whatever they
+are granted: B's state bucket, B's secrets, B's data. Any code that runs as
+A's primary account can do this, which means A's code locations (the code
+server runs as that account) and anyone who can change A's images. The same
+holds for unrelated Cloud Run workloads in the project. A's accounts can also
+pause B's schedules (with schedules on). Until `roles/run.developer` is
+narrowed (tracked in [`plans/narrow-run-developer.md`](plans/narrow-run-developer.md)),
+give instances that must not reach each other separate projects.
 
 ## Ingress postures
 
