@@ -1430,7 +1430,7 @@ you applied, with the same inputs (the `terraform.tfvars` and the generated
    and a sensor bucket the root module created
    ([Empty the buckets](#empty-the-buckets-first)).
 3. `tofu destroy`. Afterwards `tofu state list` prints nothing when every
-   resource is gone.
+   resource is gone ([Confirm in the project](#confirm-in-the-project)).
 4. Delete what the module never created
    ([What is left outside Terraform](#what-is-left-outside-terraform)).
 
@@ -1456,12 +1456,37 @@ tofu destroy
 Those are the default names; `tofu output state_bucket_name` and the
 `logs_bucket_name` you passed say otherwise, and `tofu output sensor_bucket_names`
 lists the sensor buckets the example created (leave out a sensor bucket the
-root module did not create). A bucket that is already empty makes the command
+root module did not create). A root module without that output can read the
+names from the generated file:
+`jq -r '.bucket_sensors[].bucket' bucket_sensors.auto.tfvars.json`. A bucket that is already empty makes the command
 end with "The following URLs matched no objects or files" and a non-zero exit
 status. That is harmless: the other buckets are still emptied. If a destroy stops at a bucket, empty
 it and run `tofu destroy` again: what was already destroyed stays destroyed.
 A state bucket you passed by name (`create = false`) is not deleted: the
 destroy removes only the module's grants on it, and the state stays in it.
+
+### Confirm in the project
+
+After the destroy, each of these should print nothing (replace
+`<name_prefix>`; the image repository is yours to delete, below):
+
+```sh
+P=<name_prefix>
+gcloud run services list --region="$REGION" --project="$PROJECT" --format='value(name)' | grep "$P"
+gcloud run jobs list --region="$REGION" --project="$PROJECT" --format='value(name)' | grep "$P"
+gcloud iam service-accounts list --project="$PROJECT" --format='value(email)' | grep "$P"
+gcloud storage buckets list --project="$PROJECT" --format='value(name)' | grep "$P"   # and your sensor bucket's name
+gcloud pubsub topics list --project="$PROJECT" --format='value(name)' | grep "$P"
+gcloud pubsub subscriptions list --project="$PROJECT" --format='value(name)' | grep "$P"
+gcloud scheduler jobs list --location="$REGION" --project="$PROJECT" --format='value(name)' | grep "$P"
+gcloud artifacts repositories list --location="$REGION" --project="$PROJECT" --format='value(name)' | grep "$AR_REPO"
+gcloud projects get-iam-policy "$PROJECT" --flatten='bindings[].members' \
+  --format='value(bindings.role,bindings.members)' | grep "$P"
+```
+
+The custom role (`<name_prefix>_schedule_toggle`, hyphens as underscores) is
+the exception: it stays listed as deleted for its reserved window
+(`gcloud iam roles list --project="$PROJECT" --show-deleted`, below).
 
 ### Names reserved after deletion
 
