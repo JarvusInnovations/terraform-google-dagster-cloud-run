@@ -12,9 +12,9 @@
 # each container at deploy time.
 
 # Postgres on Cloud SQL (the module's cloud_sql_connection_name). Without
-# Cloud SQL, replace this block with your storage backend's config; the
-# module passes its state bucket as DAGSTER_STATE_BUCKET / DAGSTER_STATE_PREFIX
-# (see the README's "Running without Cloud SQL").
+# Cloud SQL, start from kit/dagster-bucket-state.yaml.tmpl instead, which
+# keeps this state in the module's state bucket (see the README's "Running
+# without Cloud SQL").
 storage:
   postgres:
     postgres_url:

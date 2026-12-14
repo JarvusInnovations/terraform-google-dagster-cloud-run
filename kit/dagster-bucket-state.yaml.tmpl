@@ -1,0 +1,99 @@
+# Dagster instance configuration with no SQL database: run, event-log and
+# schedule state in the module's state bucket, through dagster-gcs-storage
+# (https://pypi.org/project/dagster-gcs-storage/). Use it with
+# cloud_sql_connection_name unset and state_bucket set; see the README's
+# "Running without Cloud SQL". The Cloud SQL twin is kit/dagster.yaml.tmpl;
+# everything below `storage:` is the same in both.
+#
+# Copy this into your own repo as deploy/dagster.yaml, replace the `pipeline`
+# placeholder below with your real code location key(s) — the same keys used
+# in your Terraform `code_locations` map and in kit/workspace.yaml.tmpl's
+# `location_name` — then bake the filled-in file into every image target via
+# kit/Containerfile. Your project must depend on dagster-gcs-storage
+# (`uv add dagster-gcs-storage`), which installs a Dagster release it
+# supports.
+#
+# Runtime values (project ID, bucket names, prefix) stay as Dagster's native
+# `env:` config indirection: nothing here is shell-templated, they resolve
+# from process environment variables the Terraform module sets on each
+# container and Job at deploy time.
+
+# Bucket state: dagster-gcs-storage. DAGSTER_STATE_BUCKET is set whenever
+# `state_bucket` is. DAGSTER_STATE_PREFIX is set ONLY when `state_bucket.prefix`
+# is (examples/ondemand-no-sql sets "dagster"), and Dagster fails to load the
+# instance when an `env:` variable is unset: with no prefix, delete the two
+# `prefix` lines and the state goes at the bucket's root. Every other setting
+# keeps the package's default; its README lists them, and its "Status and
+# limits" says what this experimental backend does and does not support.
+storage:
+  custom:
+    module: dagster_gcs_storage
+    class: GCSDagsterStorage
+    config:
+      bucket:
+        env: DAGSTER_STATE_BUCKET
+      prefix:
+        env: DAGSTER_STATE_PREFIX
+
+# Cloud Run run launcher — dagster_contrib_gcp (see
+# https://github.com/dagster-io/community-integrations/tree/main/libraries/dagster-contrib-gcp).
+run_launcher:
+  module: dagster_contrib_gcp.cloud_run.run_launcher
+  class: CloudRunRunLauncher
+  config:
+    project:
+      env: GCP_PROJECT_ID
+    region:
+      env: GCP_REGION
+    job_name_by_code_location:
+      # One entry per code location. The map KEY must be the location's
+      # `location_name` from workspace.yaml — NOT its Dagster module name —
+      # because that's what CloudRunRunLauncher looks up the run's code
+      # location by at launch time. The VALUE is the Cloud Run run-worker Job
+      # name the Terraform module creates, `<name_prefix>-run-worker-<key>`,
+      # i.e. `dagster-run-worker-<key>` at the default name_prefix (see the
+      # module's `run_worker_job_names` output).
+      pipeline: dagster-run-worker-pipeline
+      # Second code location example — repeat per entry in your Terraform
+      # code_locations map:
+      # analytics: dagster-run-worker-analytics
+    run_timeout: 86400
+
+run_coordinator:
+  module: dagster.core.run_coordinator
+  class: QueuedRunCoordinator
+  config:
+    max_concurrent_runs: 10
+
+# Schedules on Cloud Scheduler — THE SWITCH. Uncomment this block when the
+# module's `schedules` variable is non-empty (the kit's cloud_scheduler.py
+# export fills it). Dagster then expects no scheduler daemon, the module's tick
+# Job fires each schedule, and the UI toggle also pauses and resumes the
+# schedule's Cloud Scheduler jobs. Copy kit/cloud_scheduler.py to your build
+# context root beside your package and add google-cloud-scheduler to your
+# dependencies. Leave it commented with `wake_schedules` or no schedules: with
+# it on and no tick Jobs, nothing fires schedules; with it off and `schedules`
+# set, the tick refuses to run. `name_prefix` is the module's name_prefix.
+#
+# scheduler:
+#   module: cloud_scheduler
+#   class: CloudSchedulerScheduler
+#   config:
+#     project:
+#       env: GCP_PROJECT_ID
+#     region:
+#       env: GCP_REGION
+#     name_prefix: dagster
+
+# GCS compute log manager — DAGSTER_LOGS_BUCKET comes from the module's
+# common_env (either your logs_bucket_name or the bucket it creates).
+compute_logs:
+  module: dagster_gcp.gcs.compute_log_manager
+  class: GCSComputeLogManager
+  config:
+    bucket:
+      env: DAGSTER_LOGS_BUCKET
+    prefix: compute_logs
+
+telemetry:
+  enabled: false

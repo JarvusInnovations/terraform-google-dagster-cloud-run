@@ -11,7 +11,8 @@
 # This file is deliberately generic — it knows nothing about your pipeline's
 # package layout beyond a `pyproject.toml` / `uv.lock` at the build context
 # root and a `deploy/` directory holding your filled-in copies of
-# kit/dagster.yaml.tmpl and kit/workspace.yaml.tmpl (see kit/README.md for how
+# kit/dagster.yaml.tmpl (or kit/dagster-bucket-state.yaml.tmpl, with no SQL
+# database) and kit/workspace.yaml.tmpl (see kit/README.md for how
 # those get filled in). Copy this file into your own repo next to those, add
 # a `.dockerignore` for anything you don't want in the build context
 # (`.venv/`, `.git/`, tests, etc.), and build.
