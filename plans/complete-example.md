@@ -47,7 +47,7 @@ complete example and says it is the one the README leads with.
 
 ## Validation
 
-- [ ] The example passes `tofu validate` and the offline plan checks in CI
+- [x] The example passes `tofu validate` and the offline plan checks in CI
 - [ ] Real: applied from an empty project by the walk-through alone; a dropped file launches a run from zero; the schedule fires; a merge deploys; then destroyed with nothing left
 - [x] The example depends on nothing private
 - [x] README: cost at rest and "start here" appear before any reference material
