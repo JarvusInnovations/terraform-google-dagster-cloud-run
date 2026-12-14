@@ -96,10 +96,10 @@ SQL steps and the `sqladmin.googleapis.com` API. Three additions:
    bucket sensors and the schedules from that image into this directory:
 
    ```sh
-   docker run --rm -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
+   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
      python -m bucket_sensor export --module my_pipeline.definitions \
      --code-location pipeline --out /out/bucket_sensors.auto.tfvars.json
-   docker run --rm -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
+   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
      python -m cloud_scheduler export --module my_pipeline.definitions \
      --code-location pipeline --out /out/schedules.auto.tfvars.json
    tofu apply -var project_id=... -var webserver_image=... -var daemon_image=...

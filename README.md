@@ -195,7 +195,7 @@ time** from the code-server image you just built, with the kit's
 context root:
 
 ```sh
-docker run --rm -v "$PWD:/out" -w /opt/dagster <code-server-image> \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" -w /opt/dagster <code-server-image> \
   python -m cloud_scheduler export --module my_pipeline.definitions \
   --code-location pipeline --out /out/schedules.auto.tfvars.json
 tofu apply ...
@@ -312,7 +312,7 @@ def landing_files(context, event: BucketEvent):
 the directory you run `tofu apply` in:
 
 ```sh
-docker run --rm -v "$PWD:/out" -w /opt/dagster <code-server-image> \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" -w /opt/dagster <code-server-image> \
   python -m bucket_sensor export --module my_pipeline.definitions \
   --code-location pipeline --out /out/bucket_sensors.auto.tfvars.json
 tofu apply ...
