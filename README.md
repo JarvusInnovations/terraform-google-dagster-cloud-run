@@ -19,13 +19,11 @@ cost more ([Deployment modes](#deployment-modes),
 
 ## Start here
 
-**[`examples/complete`](examples/complete/)** **(unreleased)** is a whole
-repository to copy: scale to zero, state in a bucket with no database,
-Google sign-in (IAP) on your own hostname, one schedule fired by Cloud
-Scheduler, one bucket sensor, and deploy on merge through this repository's
-workflow. Its README walks from an empty project to a run launched by a file
-you drop in a bucket. It is on `main`, not in `v0.6.0`, the release its
-module source and workflows pin.
+**[`examples/complete`](examples/complete/)** is a whole repository to copy:
+scale to zero, state in a bucket with no database, Google sign-in (IAP) on
+your own hostname, one schedule fired by Cloud Scheduler, one bucket sensor,
+and deploy on merge through this repository's workflow. Its README walks from
+an empty project to a run launched by a file you drop in a bucket.
 
 For the same instance without sign-in or deploy on merge, the
 [quick start](#quick-start-scale-to-zero-no-sql-database) below is shorter,
@@ -109,7 +107,7 @@ packages of their own.
 > describe changes released after it, marked **(unreleased)**. Read the README
 > at the tag you pin:
 > `https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run/blob/<tag>/README.md`.
-> The examples below pin `v0.6.0`. How to pin a version, with Terraform or
+> The examples below pin `v0.6.1`. How to pin a version, with Terraform or
 > OpenTofu: [Module source and versions](#module-source-and-versions).
 
 Below: what the module deploys, the quick start, then the reference for its
@@ -246,7 +244,7 @@ new project has enabled by default.
 ### 3. Lay out your project
 
 ```sh
-git clone --depth 1 --branch v0.6.0 \
+git clone --depth 1 --branch v0.6.1 \
   https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run.git
 REPO=$PWD/terraform-google-dagster-cloud-run   # the kit and the example, at the tag you pin
 uv init --bare --python 3.12 my-pipeline && cd my-pipeline   # or your own project
@@ -281,7 +279,7 @@ Then:
 
 - In `tf/main.tf`, replace `source = "../.."` with the module source
   ([Module source and versions](#module-source-and-versions)): for OpenTofu
-  `source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0"`,
+  `source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.1"`,
   for Terraform `source = "JarvusInnovations/dagster-cloud-run/google"` with
   `version = "~> 0.6"`.
 - In `my_pipeline/definitions.py`, set `LANDING_BUCKET` to the bucket the
@@ -599,7 +597,7 @@ takes no `version` argument; the tag is the version):
 
 ```hcl
 module "dagster" {
-  source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0" # the tag you pin
+  source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.1" # the tag you pin
   # ...
 }
 ```
@@ -642,7 +640,7 @@ module "dagster" {
 }
 ```
 
-Start from [`examples/`](examples/): `complete` **(unreleased)** (scale to zero, no SQL
+Start from [`examples/`](examples/): `complete` (scale to zero, no SQL
 database, IAP on a hostname, a schedule, a bucket sensor and deploy on merge;
 the one to start from), `consolidated-starter` (minimal, cheapest with Cloud
 SQL), `ondemand-no-sql` (scale to zero, no SQL database: nothing at rest),
@@ -1283,7 +1281,7 @@ verifies and comments on the merged pull request. The module supplies the
 other half: a keyless identity for that workflow (`deploy_identity`) and plans
 that read the images the workflow rolled instead of rolling them back
 (`images_from = "live"`). Set both; neither implies the other.
-[`examples/complete`](examples/complete/) **(unreleased)** sets both and ships
+[`examples/complete`](examples/complete/) sets both and ships
 its calling workflow.
 
 ### Inputs and outputs
