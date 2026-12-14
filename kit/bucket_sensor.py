@@ -371,6 +371,9 @@ def render(sensors: dict[str, dict[str, Any]]) -> str:
     return json.dumps({"bucket_sensors": sensors}, indent=2, sort_keys=True) + "\n"
 
 
+EXPORT_FILE_MODE = 0o644
+
+
 def export(module_name: str, code_location: str, out_path: str) -> dict[str, dict[str, Any]]:
     sensors = collect(load_definitions(module_name), code_location)
     directory = os.path.dirname(os.path.abspath(out_path))
@@ -378,6 +381,9 @@ def export(module_name: str, code_location: str, out_path: str) -> dict[str, dic
         "w", dir=directory, prefix=".bucket_sensors.", delete=False
     ) as tmp:
         tmp.write(render(sensors))
+    # A temp file is created 0600; the generated file is read by tofu, CI and
+    # people, often as another user than the container that wrote it.
+    os.chmod(tmp.name, EXPORT_FILE_MODE)
     os.replace(tmp.name, out_path)
     return sensors
 
