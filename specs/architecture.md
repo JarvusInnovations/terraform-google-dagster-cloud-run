@@ -82,7 +82,8 @@ names the module creates.
 Every PR runs: `tofu fmt -check -recursive`, `tofu validate` at root and in each
 example, `tofu test` (offline, mocked providers, under `tests/` and any
 example's `tests/`), the kit's Python tests (`kit/tests/`, Google clients
-faked), and `tofu plan` of each example against a sandbox project when
+faked), a build of the kit's image targets that loads the Dagster instance in
+each with the kit's scheduler switched on, and `tofu plan` of each example against a sandbox project when
 credentials are available. A release is a semver tag on `main`.
 
 ## Versioning & distribution

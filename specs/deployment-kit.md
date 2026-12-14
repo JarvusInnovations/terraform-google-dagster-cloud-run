@@ -18,6 +18,14 @@ A multi-target `Containerfile` template producing, from one build context:
 Requirements:
 
 - Dependencies installed with `uv` from the consumer's `pyproject.toml`/`uv.lock`.
+- The build context root is `/opt/dagster` in the image and is on every process's
+  import path (`PYTHONPATH`), not only the working directory. The kit's
+  `cloud_scheduler.py` and `bucket_sensor.py` sit there beside the consumer's
+  package, and `dagster.yaml` names a class in one of them, so the console scripts
+  (`dagster-webserver`, `dagster-daemon`, the run worker's `dagster api
+  execute_run`), which do not add the working directory to the path, must import
+  them too. CI builds the three targets with the scheduler switch on and loads the
+  Dagster instance in each.
 - The same image set works in every deployment mode — mode is a Terraform concern,
   never baked into the image.
 - Image tagging/pushing is the consumer's CI's job. Deploys flow through
