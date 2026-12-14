@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The same tag as the module in tf/main.tf and the deploy workflow.
-      - uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/actions/export-check@v0.6.0
+      - uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/actions/export-check@v0.6.1
         with:
           module: my_pipeline.definitions
           code_location: pipeline

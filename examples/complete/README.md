@@ -55,7 +55,7 @@ written, please open an issue.
 | `Containerfile` | [`kit/Containerfile`](../../kit/Containerfile), unchanged: the `webserver`, `daemon` and `code-server` images from one build |
 | `deploy/dagster.yaml`, `deploy/workspace.yaml` | The Dagster instance and workspace baked into the images: bucket state, the Cloud Run run launcher, the Cloud Scheduler switch on |
 | `tf/` | The Terraform root: `main.tf`, `variables.tf`, `terraform.tfvars.example`, and the two generated `*.auto.tfvars.json` files |
-| `.github/workflows/deploy-dagster.yml` | Deploy on merge, calling this repository's workflow at `v0.6.0` |
+| `.github/workflows/deploy-dagster.yml` | Deploy on merge, calling this repository's workflow at `v0.6.1` |
 | `.github/workflows/check-dagster.yml` | On a pull request, fails when a generated file is stale |
 
 Two files come from the kit at the same tag (step 3): `cloud_scheduler.py` and
@@ -148,25 +148,20 @@ a token before the push (step 4).
 ## 3. Make your repository from this directory
 
 ```sh
-EXAMPLE_REF=main   # the ref you read this README at: main, or a release tag that has examples/complete
-git clone --depth 1 --branch "$EXAMPLE_REF" \
+git clone --depth 1 --branch v0.6.1 \
   https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run.git
-cp -r terraform-google-dagster-cloud-run/examples/complete my-pipeline && cd my-pipeline
-
-# The kit's two modules, at the tag the module and the workflows pin (v0.6.0).
-for f in cloud_scheduler.py bucket_sensor.py; do
-  curl -fsSLO "https://raw.githubusercontent.com/JarvusInnovations/terraform-google-dagster-cloud-run/v0.6.0/kit/$f"
-done
+REPO=$PWD/terraform-google-dagster-cloud-run   # this repository, at the tag everything below pins
+cp -r "$REPO/examples/complete" my-pipeline && cd my-pipeline
+cp "$REPO/kit/cloud_scheduler.py" "$REPO/kit/bucket_sensor.py" .   # the kit's two modules, same tag
 
 printf '.venv/\n.terraform/\n*.tfstate\n*.tfstate.*\n*.tfvars\ntfplan\n' > .gitignore
 git init -b main
 ```
 
-`examples/complete` first appeared after `v0.6.0`, so until a release
-includes it, `main` is the ref that has it. Its files pin `v0.6.0`, the
-release it was written against, for the module, the two workflows and the
-kit's two files. When you clone a later tag that has this directory, its
-files pin that tag instead; check with `grep -rn 'v0\.' tf/main.tf .github/`.
+Clone the release tag whose README you are reading: this one is written for
+`v0.6.1`, and the copied files pin that same tag for the module and the two
+workflows (check with `grep -rn 'v0\.' tf/main.tf .github/`). Keep the module,
+the workflows and the kit's two files on one tag, and move them together.
 
 Your `NAME_PREFIX` and the deploy workflow's inputs go in now, before the
 first build (`sed -i.bak` works with GNU and BSD `sed`):
@@ -185,7 +180,7 @@ grep -n -e "run-worker-pipeline" -e "name_prefix:" -e "project:" -e "region:" -e
 Then make two edits by hand:
 
 1. **The module source**, in `tf/main.tf`: replace `source = "../../.."`
-   with `source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0"`
+   with `source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.1"`
    for OpenTofu, or `source = "JarvusInnovations/dagster-cloud-run/google"`
    and `version = "~> 0.6"` for Terraform (root README,
    [Module source and versions](../../README.md#module-source-and-versions)).
@@ -614,6 +609,6 @@ again under the same `name_prefix` in that window fails (root README,
   `deploy/workspace.yaml`, `deploy/dagster.yaml` and both workflows together.
 - **More schedules or sensors.** Declare them in Python, re-run step 5, merge,
   then `tofu apply`.
-- **Upgrading.** Move the module's `?ref=`, the two workflows' `@v0.6.0` and
+- **Upgrading.** Move the module's `?ref=`, the two workflows' `@v0.6.1` and
   the kit's two files to the same new tag together, and read that release's
   notes and README first.

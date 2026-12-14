@@ -51,7 +51,7 @@ concurrency:
 
 jobs:
   deploy:
-    uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/workflows/deploy.yml@v0.6.0
+    uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/workflows/deploy.yml@v0.6.1
     with:
       # From tf/terraform.tfvars: project_id, region, artifact_registry_repository, name_prefix.
       project: my-project
