@@ -550,17 +550,60 @@ gcloud logging read "${LOGS[@]}" --limit=3 \
 
 ## 11. Tear it down
 
-1. Stop deploys: `gh workflow disable deploy-dagster.yml --repo "$GITHUB_REPO"`.
-2. Follow the root README's [Tearing it down](../../README.md#tearing-it-down)
-   from `tf/`: pause the schedule, empty the logs, state and sensor buckets
-   (emptying the state bucket deletes Dagster's run history), `tofu destroy`,
-   and confirm in the project.
-3. Delete the DNS record from step 8, if you added one.
-4. Delete the Artifact Registry repository and the two repository variables.
+From `tf/`, with the same `terraform.tfvars` and `*.auto.tfvars.json` files in
+place. The root README's [Tearing it down](../../README.md#tearing-it-down)
+explains each step.
 
-The deploy identity's Workload Identity pool (`<name_prefix>-deploy`) and the
-two custom roles keep their ids reserved for weeks after the destroy, so
-applying again under the same `name_prefix` in that window fails (root README,
+1. **Stop deploys** (with deploy on merge):
+   `gh workflow disable deploy-dagster.yml --repo "$GITHUB_REPO"`.
+2. **Stop new writes**: let the instance scale to zero (step 10's check) and
+   pause the schedule's Cloud Scheduler job:
+
+   ```sh
+   gcloud scheduler jobs pause \
+     "$(tofu output -json schedule_scheduler_job_names | jq -r '.daily_report[0]')" \
+     --location="$REGION" --project="$PROJECT"
+   ```
+
+3. **Empty the buckets.** The state bucket holds Dagster's run history, and
+   emptying it deletes that for good; copy out what you want to keep first.
+   The names come from the outputs (the sensor bucket only if this root
+   created it). A bucket that is already empty makes the command end with
+   "matched no objects" and a non-zero exit; the others are still emptied.
+
+   ```sh
+   buckets=("gs://$(tofu output -raw state_bucket_name)/**" "gs://$(tofu output -raw logs_bucket_name)/**")
+   for b in $(tofu output -json sensor_bucket_names | jq -r '.[]'); do buckets+=("gs://$b/**"); done
+   gcloud storage rm --recursive --all-versions "${buckets[@]}"
+   ```
+
+4. **Destroy**, then check that the state is empty (in the walk-through:
+   `Destroy complete! Resources: 39 destroyed.`):
+
+   ```sh
+   tofu destroy -concise
+   tofu state list   # prints nothing
+   ```
+
+   The root README's [Confirm in the project](../../README.md#confirm-in-the-project)
+   lists every resource kind by name prefix.
+5. **Delete what Terraform never created**: the DNS record from step 8, if
+   you added one; the Artifact Registry repository and the images in it;
+   the two repository variables; and the local images. The root README's
+   [What is left outside Terraform](../../README.md#what-is-left-outside-terraform)
+   has the rest (the Docker credential, the token file).
+
+   ```sh
+   gcloud artifacts repositories delete "$AR_REPO" --location="$REGION" --project="$PROJECT"
+   gh variable delete DAGSTER_DEPLOY_WIF_PROVIDER --repo "$GITHUB_REPO"
+   gh variable delete DAGSTER_DEPLOY_SERVICE_ACCOUNT --repo "$GITHUB_REPO"
+   docker rmi "$REGISTRY/webserver:$TAG" "$REGISTRY/daemon:$TAG" "$REGISTRY/code-server:$TAG"
+   ```
+
+The custom role `<name_prefix>_schedule_toggle` stays listed as deleted, and
+with deploy on merge the Workload Identity pool (`<name_prefix>-deploy`) and
+the second custom role do too: their ids stay reserved for weeks, so applying
+again under the same `name_prefix` in that window fails (root README,
 [Names reserved after deletion](../../README.md#names-reserved-after-deletion)).
 
 ## Changing it
