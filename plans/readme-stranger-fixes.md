@@ -84,14 +84,14 @@ and publishing the storage backend
 - [x] Before the fix, `dagster instance info` fails in all three targets with "Couldn't import module cloud_scheduler"; after it, it succeeds in all three
 - [x] Before the fix, `dagster-daemon run` and `dagster-webserver` exit at start with "No arguments given and no [tool.dagster] block in pyproject.toml found"; after it, the webserver serves `/server_info`, the code location loads over GraphQL and the daemon keeps running
 - [x] The CI `kit-image` steps, run locally, pass on the fixed Containerfile and fail on each previous one
-- [x] Kit pytest passes (`uv run --locked pytest`, 87 tests); the new mode tests fail without the fix
+- [x] Kit pytest passes (`uv run --locked pytest`, 88 tests); the new mode tests fail without the fix
 - [x] `tofu fmt -check -recursive`, `tofu validate` at the root and in each example, `tofu test` at the root and in `examples/ondemand-no-sql`, the deploy script tests and the offline plan checks pass
 - [x] `tofu init` with the short registry source fails against registry.opentofu.org and the Git source with `?ref=v0.5.0` succeeds (scratch directory, deleted)
 - [x] The example creates the sensor bucket from the exported name, refuses the placeholder, and plans 32 resources as shipped (mocked `tofu test -verbose`)
 - [x] A forced tick on a fresh deployment fires the latest due cron time once (kit test)
 - [x] The same-root sensor bucket pattern plans, and `tofu graph` shows the module's `bucket_sensors` input depending on the bucket
 - [x] No private identifiers in the diff, commit messages or PR body
-- [ ] A fresh newcomer walk-through reaches a working deployment with no detour except the unpublished backend
+- [ ] A fresh newcomer walk-through, with public material only, reaches a working deployment with no detour
 
 ## Risks / unknowns
 
@@ -167,6 +167,17 @@ and publishing the storage backend
     option. `AR_REPO`, `labels`, `tofu plan -concise -out`, `curl -s`.
   - Not added: a REST or Terraform form of `gcloud services enable`; the
     access token file covers it.
+- A third walk-through (public material only) reached a saved plan of 32
+  with no detour. Its friction, as handled here: `configure-docker` is for
+  a user login only (step 5's `docker login` otherwise, before the push);
+  the token-file paragraph comes before the first `gcloud` command; step 8
+  gives the `add-iam-policy-binding` command and says a browser needs Cloud
+  Shell or IAP without a user login, and the ADC ID token is stated as
+  observed, not promised; Logging and Monitoring are named for the checks;
+  the sensor bucket joins the teardown's `rm`, whose "matched no objects"
+  error on an empty bucket was checked harmless against fake-gcs-server
+  (exit 1, the other buckets still emptied); the Docker credential and the
+  token file are listed as leftovers.
 - OpenTofu can also fetch from the Terraform Registry with the explicit host
   (`registry.terraform.io/JarvusInnovations/dagster-cloud-run/google`); the
   README does not suggest it, because that registry's terms address use with
