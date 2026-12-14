@@ -55,6 +55,12 @@ RUN mkdir -p /opt/dagster/dagster_home
 COPY deploy/dagster.yaml /opt/dagster/dagster_home/dagster.yaml
 COPY deploy/workspace.yaml /opt/dagster/dagster_home/workspace.yaml
 ENV DAGSTER_HOME=/opt/dagster/dagster_home
+# dagster-webserver and dagster-daemon look for workspace.yaml in the working
+# directory, not in DAGSTER_HOME, and the module starts them with no `-w`. With
+# no workspace.yaml there they exit at start ("No arguments given and no
+# [tool.dagster] block in pyproject.toml found") and the service fails its
+# startup probe. This copy is the one they read.
+COPY deploy/workspace.yaml /opt/dagster/workspace.yaml
 
 
 ## WEBSERVER TARGET — serves the Dagster UI.

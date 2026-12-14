@@ -122,6 +122,45 @@ jobs:
           docker run --rm -w / kit-code-server \
             python -c "import bucket_sensor, cloud_scheduler, my_pipeline.definitions"
 
+      # Starts each target with the command the module gives its container (no
+      # working-directory flag, as in daemon.tf, webserver.tf, code_server.tf and
+      # consolidated.tf) and waits until it serves: the webserver answers
+      # /server_info, the code server passes its gRPC health check, the daemon is
+      # still running 20 seconds after it started. Loading the config alone missed a
+      # workspace.yaml the daemon and webserver could not find.
+      - name: Start each target as the module does
+        run: |
+          set -euo pipefail
+          env_args=(-v "$RUNNER_TEMP/fake-adc.json:/adc.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json
+            -e GCP_PROJECT_ID=ci -e GCP_REGION=us-central1 -e DAGSTER_LOGS_BUCKET=ci
+            -e CODE_SERVER_HOST_PIPELINE=localhost)
+          wait_for() { # name, command...
+            local name=$1; shift
+            for _ in $(seq 1 60); do
+              if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
+                docker logs "$name"; echo "::error::$name exited at start"; return 1
+              fi
+              if docker exec "$name" "$@" >/dev/null 2>&1; then echo "$name is up"; return 0; fi
+              sleep 2
+            done
+            docker logs "$name"; echo "::error::$name did not come up"; return 1
+          }
+          docker run -d --name code-server "${env_args[@]}" kit-code-server \
+            dagster api grpc --host 0.0.0.0 --port 3030 --module-name my_pipeline.definitions
+          wait_for code-server dagster api grpc-health-check --port 3030
+          # The webserver and daemon share the code server's network, so the
+          # workspace's localhost:3030 reaches it, as in a consolidated service.
+          docker run -d --name webserver --network container:code-server "${env_args[@]}" kit-webserver \
+            dagster-webserver --host 0.0.0.0 --port 3000
+          wait_for webserver python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/server_info')"
+          docker run -d --name daemon --network container:code-server "${env_args[@]}" kit-daemon dagster-daemon run
+          wait_for daemon sh -c 'kill -0 1'
+          sleep 20
+          if [ "$(docker inspect -f '{{.State.Running}}' daemon)" != true ]; then
+            docker logs daemon; echo "::error::the daemon exited"; exit 1
+          fi
+          docker logs daemon 2>&1 | tail -5
+
   deploy-script:
     name: Deploy script tests
     runs-on: ubuntu-latest
