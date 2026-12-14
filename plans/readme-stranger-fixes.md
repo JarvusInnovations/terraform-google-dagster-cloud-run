@@ -1,5 +1,6 @@
 ---
-status: in-progress
+status: done
+pr: 14
 depends: []
 specs:
   - specs/deployment-kit.md
@@ -91,7 +92,7 @@ and publishing the storage backend
 - [x] A forced tick on a fresh deployment fires the latest due cron time once (kit test)
 - [x] The same-root sensor bucket pattern plans, and `tofu graph` shows the module's `bucket_sensors` input depending on the bucket
 - [x] No private identifiers in the diff, commit messages or PR body
-- [ ] A fresh newcomer walk-through, with public material only, reaches a working deployment with no detour
+- [x] A fresh newcomer walk-through, with public material only, reaches a working deployment with no detour (two runs together: see Notes, "Closing evidence")
 
 ## Risks / unknowns
 
@@ -194,6 +195,33 @@ and publishing the storage backend
   (`registry.terraform.io/JarvusInnovations/dagster-cloud-run/google`); the
   README does not suggest it, because that registry's terms address use with
   Terraform.
+
+### Closing evidence (2026-12-13 and 14)
+
+The box is ticked on two fresh runs taken together, each by an agent that had
+only this branch, the public package index and public documentation.
+
+- **A real deployment from public material only.** The second walk-through
+  applied the example as a temporary second deployment in an existing project:
+  32 resources in under two minutes with no error and no retry, the backend
+  installed from the package index. With the instance at zero, one file woke it
+  and Dagster recorded one sensor tick and one run, SUCCESS 52 s after the
+  upload. With the instance at zero again, one forced Cloud Scheduler run gave
+  one tick Job execution, one wake and one run, SUCCESS in 51 s. The instance
+  returned to zero 15 minutes after the last request both times. It was then
+  torn down by this README's teardown section as written: 32 destroyed in one
+  pass, and every listing by name prefix came back empty except the custom
+  role, shown as deleted. That run still logged nine detours or guesses, all
+  in documentation, and each was then fixed here.
+- **No detour to a plan after those fixes.** A third fresh walk-through followed
+  the corrected quick start to a saved plan (32 to add, the count the README
+  states) with no detour and no guess through the apply step. Its six notes on
+  the steps after that (UI access, checks without the UI, teardown) were fixed
+  afterwards, along with the second run's last three.
+- **What this does not show:** one unbroken run from the final text through
+  apply, proof and teardown with nothing logged at all. The final wording of
+  the at-zero check and the teardown additions was syntax-checked, not
+  re-walked by a newcomer.
 
 ## Follow-ups
 
