@@ -412,52 +412,63 @@ Cloud Scheduler job by hand
 (`gcloud scheduler jobs run <job> --location="$REGION" --project="$PROJECT"`;
 `tofu output schedule_scheduler_job_names` names it). A schedule that has
 never ticked starts at its latest due cron time, so on a fresh deployment the
-first forced run launches one run, for the most recent 6:00; a second forced
-run before the next 6:00 launches nothing, which is not a failure (see
+first forced run launches one run, for the most recent 6:00. Forced between
+midnight and 6:00 New York time, that is the previous day's 6:00, so the UI
+shows a tick dated yesterday. A second forced run before the next 6:00
+launches nothing, which is not a failure (see
 [Schedules on Cloud Scheduler](#schedules-on-cloud-scheduler)).
 
 > **Check it without the UI.** Each of these reads with an access token, so
 > they work without a user login (step 1); `<name_prefix>` is `dagster` by
 > default.
 >
-> - **Wait before you test from zero.** Cloud Run starts an instance of each
->   new revision before it sends traffic to it, so a first apply (and any
->   apply that changes the service) leaves an instance up. Cloud Run keeps an
->   idle instance for up to 15 minutes after its last request. That window is
->   Cloud Run's own: neither Cloud Run nor the module has a setting for it
->   (the module sets only the minimum of 0 instances in `on-demand`). So wait
->   about 15 minutes after the apply, or after your last UI request.
-> - **Is it at zero?** The service has logged no request for 15 minutes, or
->   the metric `run.googleapis.com/container/instance_count`
->   (sampled every minute, visible up to 2 minutes later) shows no instance.
+> - **Wait for zero.** Cloud Run starts an instance of each new revision
+>   before it sends traffic to it, so an apply that changes the service
+>   leaves an instance up, and it keeps an idle instance for up to 15 minutes
+>   after its last request. That window is Cloud Run's own: neither Cloud Run
+>   nor the module has a setting for it (the module sets only the minimum of
+>   0 instances in `on-demand`). Any request restarts it: a UI page, a
+>   GraphQL or `/server_info` call, a wake. So wait about 15 minutes after
+>   your last request, and do not poll the service meanwhile.
+> - **Is it at zero?** When Cloud Run stops the instance, the daemon logs
+>   `Received interrupt, shutting down daemon threads...` and the code
+>   server `Code server was interrupted`. The instance is at zero when that
+>   line is newer than your last request; in a walk-through of this quick
+>   start it came 15 minutes after the last request, each time.
 > - **Did the file or the schedule do its work?** The tick Job has an
 >   execution (schedules only), the service logged the wake request, the
 >   run-worker Job has an execution, and the run logged its line
 >   (`ingesting gs://…` for the file, `nightly report` for the schedule).
 >
 > ```sh
+> # At zero: the daemon's shutdown line, and the service's last requests
+> gcloud logging read --project="$PROJECT" --freshness=1h --limit=1 --format='value(timestamp)' \
+>   'resource.type="cloud_run_revision" AND resource.labels.service_name="<name_prefix>" AND "Received interrupt, shutting down daemon threads"'
+> gcloud logging read --project="$PROJECT" --freshness=1h --limit=5 \
+>   --format='value(timestamp,httpRequest.requestMethod,httpRequest.requestUrl,httpRequest.status)' \
+>   'resource.type="cloud_run_revision" AND resource.labels.service_name="<name_prefix>" AND log_id("run.googleapis.com/requests")'
+> # The shutdown line through the REST API
+> TOKEN=$(gcloud auth application-default print-access-token)
+> curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+>   https://logging.googleapis.com/v2/entries:list -d '{"resourceNames":["projects/'"$PROJECT"'"],
+>   "orderBy":"timestamp desc","pageSize":1,"filter":"resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"<name_prefix>\" AND \"Received interrupt, shutting down daemon threads\""}'
+>
 > # Executions of the run-worker Job, then of the tick Job
 > gcloud run jobs executions list --job=<name_prefix>-run-worker-pipeline --region="$REGION" --project="$PROJECT"
 > gcloud run jobs executions list --job=<name_prefix>-tick-pipeline --region="$REGION" --project="$PROJECT"
 > # The same through the REST API (<name_prefix>-tick-pipeline for the tick Job)
-> TOKEN=$(gcloud auth application-default print-access-token)
 > curl -s -H "Authorization: Bearer $TOKEN" \
 >   "https://run.googleapis.com/v2/projects/$PROJECT/locations/$REGION/jobs/<name_prefix>-run-worker-pipeline/executions"
 >
-> # The service's requests (a file's wake is a POST to /graphql, a tick's a GET of /server_info)
-> gcloud logging read --project="$PROJECT" --freshness=1h --limit=20 \
->   --format='value(timestamp,httpRequest.requestMethod,httpRequest.requestUrl,httpRequest.status)' \
->   'resource.type="cloud_run_revision" AND resource.labels.service_name="<name_prefix>" AND log_id("run.googleapis.com/requests")'
-> # The run's log line
+> # The run's log line ("nightly report" for the schedule's run)
 > gcloud logging read --project="$PROJECT" --freshness=1h --limit=5 --format='value(timestamp,textPayload)' \
->   'resource.type="cloud_run_job" AND resource.labels.job_name="<name_prefix>-run-worker-pipeline" AND textPayload:"ingesting gs://"'
->
-> # Instances over the last 20 minutes: no time series, or only zeros, means at zero
-> start=$(date -u -d '-20 min' +%FT%TZ 2>/dev/null || date -u -v-20M +%FT%TZ)   # GNU or macOS date
-> curl -s -G -H "Authorization: Bearer $TOKEN" "https://monitoring.googleapis.com/v3/projects/$PROJECT/timeSeries" \
->   --data-urlencode 'filter=metric.type="run.googleapis.com/container/instance_count" AND resource.labels.service_name="<name_prefix>"' \
->   --data-urlencode "interval.startTime=$start" --data-urlencode "interval.endTime=$(date -u +%FT%TZ)"
+>   'resource.type="cloud_run_job" AND resource.labels.job_name="<name_prefix>-run-worker-pipeline" AND "ingesting gs://"'
 > ```
+>
+> The metric `run.googleapis.com/container/instance_count` is no good for
+> this: in the walk-through it lagged several minutes, read 0 through a whole
+> two-minute wake even afterwards, and reported the idle instance as
+> `active` (instance-based billing) until it stopped.
 
 ### 10. Tear it down
 
