@@ -300,7 +300,9 @@ The service's name is your `name_prefix` (`dagster` by default). Without a
   On Google Cloud compute (a VM, Cloud Run, Cloud Build) the metadata server
   issues the ID token for the attached service account:
   `curl -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$URL"`.
-  With a `path_prefix`, put it before `/server_info` and `/graphql`.
+  With a `path_prefix`, put it before `/server_info` and `/graphql`. Every
+  such request wakes an `on-demand` instance and restarts its idle window
+  (about 15 minutes), so a script that polls it keeps the instance up.
 - Or set `iap_allowed_domain` (and `project_number`) and sign in with a
   Google account in the browser; see [Ingress postures](#ingress-postures).
 
