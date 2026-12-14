@@ -157,10 +157,17 @@ and publishing the storage backend
     walk-through, so the README asks for a real file. An ID token from a
     user's ADC refresh (google-auth) is the fourth way to the UI.
   - Checking without the UI: Job executions (gcloud and REST), Logging
-    filters, the instance-count metric, and the wait after an apply (Cloud
-    Run starts the new revision's instance and keeps an idle one up to 15
-    minutes, with no setting). The commands were run read-only against an
-    unrelated project to check their syntax.
+    filters, and the wait after an apply (Cloud Run starts the new
+    revision's instance and keeps an idle one up to 15 minutes, with no
+    setting). The commands were run read-only against an unrelated project
+    to check their syntax. The live run then found the instance-count
+    metric unreliable for "at zero" (minutes of lag, 0 through a whole
+    wake, an idle instance reported `active`), and the daemon's shutdown
+    line reliable (15 minutes after the last request, twice), so the box
+    now uses the line: `Received interrupt, shutting down daemon threads...`
+    and `Code server was interrupted`, both read from Dagster 1.13.33's
+    source (`_daemon/controller.py`, `_cli/api.py`). Step 9 also says a
+    forced run after midnight New York fires the previous day's 6:00.
   - A first forced schedule run fires the latest due cron time once: a
     new kit test proves it. `iamcredentials` and Token Creator (which
     Owner lacks, read from the role) are stated for the impersonation
