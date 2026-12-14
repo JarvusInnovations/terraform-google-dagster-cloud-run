@@ -1,4 +1,4 @@
-# On a pull request (README.md beside .github/, step 8): build the code-server
+# On a pull request (README.md beside .github/, step 7): build the code-server
 # image (not pushed) and fail when the committed tf/schedules.auto.tfvars.json
 # or tf/bucket_sensors.auto.tfvars.json differs from a fresh export of the
 # definitions, so a schedule or sensor change cannot merge with a stale map.

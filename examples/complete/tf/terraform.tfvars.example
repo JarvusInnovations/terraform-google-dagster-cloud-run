@@ -19,18 +19,18 @@ name_prefix = "dagster"
 # Google sign-in: the Google Workspace domain whose accounts may open the UI.
 iap_allowed_domain = "example.com"
 
-# The UI on your own hostname (README, step 9). Leave it commented for the
+# The UI on your own hostname (README, step 8). Leave it commented for the
 # first apply if the domain is not verified yet; the run.app URL works
 # without it.
 # hostname = "dagster.example.com"
 
-# The Artifact Registry repository the images are pushed to (README, step 1),
+# The Artifact Registry repository the images are pushed to (README, step 2),
 # and the GitHub repository whose deploy workflow may push and roll them.
 artifact_registry_repository = "dagster"
 github_repository            = "my-org/my-pipeline"
 deploy_branches              = ["main"]
 
-# The first apply only (README, step 7): the images you built and pushed by
+# The first apply only (README, step 6): the images you built and pushed by
 # hand. Delete these three lines after it; from then on each plan reads the
 # images the deploy workflow rolled.
 webserver_image   = "us-central1-docker.pkg.dev/my-project/dagster/webserver:TAG"

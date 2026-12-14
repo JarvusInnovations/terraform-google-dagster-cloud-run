@@ -1,4 +1,4 @@
-# Deploy on merge (README.md beside .github/, step 8). An example file: it runs
+# Deploy on merge (README.md beside .github/, step 7). An example file: it runs
 # only once copied into your own repository at this same path, which is the
 # path tf/main.tf's deploy identity admits.
 #
