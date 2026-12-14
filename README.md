@@ -32,6 +32,53 @@ For the same instance without sign-in or deploy on merge, the
 and newcomers have followed it to a working deployment.
 [Tearing it down](#tearing-it-down) removes either.
 
+### How the cost at rest stays this low, and what it costs you
+
+Three things keep nothing running between uses:
+
+- **Scale to zero.** `on-demand` puts the webserver, daemon and code server
+  in one Cloud Run service with no minimum instance. Each run executes in its
+  own Cloud Run Job and keeps going after the service scales down.
+- **No database.** Dagster's runs, event log and schedule state live in a
+  bucket through `dagster-gcs-storage`, so there is no Cloud SQL instance to
+  pay for by the hour.
+- **Wakes from outside.** The daemon runs only while the instance is up, so
+  the two triggers that must work unattended do not depend on it. A schedule
+  is fired by Cloud Scheduler through a short tick Job, which wakes the
+  instance only when it queues a run. A bucket sensor's bucket announces each
+  file through Pub/Sub, which wakes the instance (behind IAP, through an
+  Eventarc trigger and a small workflow).
+
+The tradeoffs:
+
+- **Cold start.** A woken instance takes a minute or two before it serves
+  or starts a run. In the walk-throughs, a dropped file's run finished about
+  50 seconds after the upload.
+- **Nothing else fires at zero.** Any other sensor, automation or backfill
+  advances only while someone has the UI open or a wake keeps the instance
+  up (Cloud Run's idle window, about 15 minutes). A queued run waits for the
+  next wake.
+- **A busy bucket defeats it.** Every event restarts the idle window, so a
+  bucket written to more often than about every 15 minutes keeps the
+  instance up all day. That costs about what an always-on instance does.
+- **The storage backend is experimental.** It suits hundreds to a few
+  thousand runs. It has no concurrency pools and no dynamic partitions, and
+  a hard kill can lose a couple of seconds of log events
+  ([Running without Cloud SQL](#running-without-cloud-sql)).
+- **A missed schedule tick is gone.** A tick that fails past the schedule's
+  next cron time is not run late. Dagster fires only the latest missed time.
+
+**Sensor types in `on-demand`**, with the daemon sidecar (with
+`ondemand_daemon = "none"` no sensor runs at all):
+
+| Sensor type | Fires with the instance at zero? | Status |
+| --- | --- | --- |
+| Bucket sensor (the kit's `bucket_sensor`), `OBJECT_FINALIZE` (new or overwritten object, the default) | Yes: the bucket's notification wakes it | Proven on real deployments, without IAP and behind IAP |
+| Bucket sensor, `OBJECT_METADATA_UPDATE`, `OBJECT_DELETE`, `OBJECT_ARCHIVE` | Yes, by the same notification | Covered by the kit's unit tests and the module's mocked tests; not tested on a real deployment |
+| Schedules (not a sensor, listed for comparison), through Cloud Scheduler | Yes | Proven on real deployments |
+| Any other Dagster sensor: a custom `@sensor`, asset and multi-asset sensors, run status and run failure sensors, automation conditions | No: evaluated only while the instance is up | Not tested with this module or the bucket storage backend |
+| Sensors that add dynamic partitions | n/a | Not supported by the bucket storage backend |
+
 **Pieces without this module:** the no-database storage backend is its own
 package on PyPI,
 [`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/). The
