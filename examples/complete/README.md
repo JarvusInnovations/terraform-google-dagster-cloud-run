@@ -12,8 +12,11 @@ to start your own repository:
 - **Google sign-in.** IAP lets in the accounts of one Google Workspace
   domain, at the service's `run.app` address and, optionally, on your own
   hostname.
-- **One schedule** fired by Cloud Scheduler with the instance at zero, and
-  **one bucket sensor** whose bucket wakes the instance when a file lands.
+- **One Dagster-native schedule**, fired by GCP-native Cloud Scheduler with
+  the instance at zero, and **one GCP-native bucket sensor**, whose bucket
+  wakes the instance when a file lands. Dagster-native sensors would not fire
+  at zero: see the root README's
+  ["How the cost at rest stays this low"](../../README.md#how-the-cost-at-rest-stays-this-low-and-what-it-costs-you).
 - **Deploy on merge.** A merge to `main` builds the images and rolls them,
   with no key, through this repository's reusable workflow.
 
@@ -80,13 +83,24 @@ Two files come from the kit at the same tag (step 3): `cloud_scheduler.py` and
   Terraform ≥ 1.6, and a GitHub repository for your copy (the
   [`gh`](https://cli.github.com/) CLI is used below; the web UI works too).
 
-Set these once, in the shell you run every later step in. `AR_REPO` is any
-name you choose; `GITHUB_REPO` is the repository you will push your copy to:
+Set these once, in the shell you run every later step in:
 
 ```sh
-export PROJECT=<project> REGION=<region> AR_REPO=dagster
+export PROJECT=<project> REGION=<region>
+export AR_REPO=<new repository name> NAME_PREFIX=dagster
 export DOMAIN=<your Workspace domain> GITHUB_REPO=<owner>/<name>
 ```
+
+- `AR_REPO` is the Artifact Registry repository step 2 creates. Pick a name
+  not already used in the project and region
+  (`gcloud artifacts repositories list --location="$REGION" --project="$PROJECT"`).
+- `NAME_PREFIX` prefixes every name the module creates, and it is baked into
+  the images (`deploy/dagster.yaml`), so choose it now, before the first
+  build. It must be 6 to 20 characters: a lowercase letter, then lowercase
+  letters, digits or hyphens, not ending in a hyphen. Use a new one for a
+  second instance in the same project.
+- `GITHUB_REPO` is the repository you will push your copy to. To skip deploy
+  on merge, leave it out: see step 7.
 
 Pick a region where Cloud Run domain mappings are offered if you want your
 own hostname (step 8): only some regions have them, so check Google's
@@ -126,16 +140,17 @@ gcloud auth configure-docker "$REGION-docker.pkg.dev"   # with a gcloud user log
 ```
 
 Without a `gcloud` user login, skip `configure-docker` and log Docker in with
-a token before the push (the root README's
-[step 5](../../README.md#5-build-and-push-the-images)).
+a token before the push (step 4).
 
 ## 3. Make your repository from this directory
 
 ```sh
-git clone --depth 1 https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run.git
+EXAMPLE_REF=main   # the ref you read this README at: main, or a release tag that has examples/complete
+git clone --depth 1 --branch "$EXAMPLE_REF" \
+  https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run.git
 cp -r terraform-google-dagster-cloud-run/examples/complete my-pipeline && cd my-pipeline
 
-# The kit's two modules, at the tag the module and the workflows pin.
+# The kit's two modules, at the tag the module and the workflows pin (v0.6.0).
 for f in cloud_scheduler.py bucket_sensor.py; do
   curl -fsSLO "https://raw.githubusercontent.com/JarvusInnovations/terraform-google-dagster-cloud-run/v0.6.0/kit/$f"
 done
@@ -144,12 +159,27 @@ printf '.venv/\n.terraform/\n*.tfstate\n*.tfstate.*\n*.tfvars\ntfplan\n' > .giti
 git init -b main
 ```
 
-This directory is newer than `v0.6.0`, so the clone takes it from `main`;
-once a release includes it, clone that tag instead (`--branch <tag>`) and pin
-that tag everywhere below. Its files pin `v0.6.0`, the release it was
-written against.
+`examples/complete` first appeared after `v0.6.0`, so until a release
+includes it, `main` is the ref that has it. Its files pin `v0.6.0`, the
+release it was written against, for the module, the two workflows and the
+kit's two files. When you clone a later tag that has this directory, its
+files pin that tag instead; check with `grep -rn 'v0\.' tf/main.tf .github/`.
 
-Then make three edits:
+Your `NAME_PREFIX` and the deploy workflow's inputs go in now, before the
+first build (`sed -i.bak` works with GNU and BSD `sed`):
+
+```sh
+sed -i.bak -e "s/dagster-run-worker-pipeline/$NAME_PREFIX-run-worker-pipeline/" \
+  -e "s/^    name_prefix: dagster\$/    name_prefix: $NAME_PREFIX/" deploy/dagster.yaml
+sed -i.bak -e "s|us-central1-docker.pkg.dev/my-project/dagster|$REGION-docker.pkg.dev/$PROJECT/$AR_REPO|" \
+  -e "s/project: my-project/project: $PROJECT/" -e "s/region: us-central1/region: $REGION/" \
+  -e "s/name_prefix: dagster\$/name_prefix: $NAME_PREFIX/" .github/workflows/deploy-dagster.yml
+rm deploy/dagster.yaml.bak .github/workflows/deploy-dagster.yml.bak
+grep -n -e "run-worker-pipeline" -e "name_prefix:" -e "project:" -e "region:" -e "image_repository:" \
+  deploy/dagster.yaml .github/workflows/deploy-dagster.yml   # check every value
+```
+
+Then make two edits by hand:
 
 1. **The module source**, in `tf/main.tf`: replace `source = "../../.."`
    with `source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0"`
@@ -161,21 +191,16 @@ Then make three edits:
    creates it), or to a bucket that exists (then set
    `create_sensor_buckets = false` in step 6). The name is typed only there;
    the plan fails while it is still the placeholder `my-landing-bucket`.
-3. **The deploy workflow's inputs**, in `.github/workflows/deploy-dagster.yml`:
-   `project`, `region`, `image_repository`
-   (`<region>-docker.pkg.dev/<project>/<AR_REPO>`) and `name_prefix`, the
-   same values as `tf/terraform.tfvars` in step 6. The workflow finds the
-   service and Jobs by those names and the module's labels, and fails before
-   it changes anything when they disagree.
 
 The state of `tofu` lives in `tf/terraform.tfstate` on your machine in this
 walk-through. For anything you keep, add a
 [`gcs` backend](https://opentofu.org/docs/language/settings/backends/gcs/)
 to `tf/main.tf` before the first apply.
 
-`deploy/dagster.yaml` and `deploy/workspace.yaml` need no edit at the default
-`name_prefix` (`dagster`) and location key (`pipeline`). With another
-`name_prefix`, change the two lines the top of `deploy/dagster.yaml` names.
+The deploy workflow finds the service and Jobs by these names and the
+module's labels, so its inputs must match `tf/terraform.tfvars` (step 6); it
+fails before it changes anything when they disagree. `deploy/workspace.yaml`
+needs no edit for the location key `pipeline`.
 
 ## 4. Build, check and push the first images
 
@@ -192,13 +217,73 @@ docker build -f Containerfile --target code-server -t "$REGISTRY/code-server:$TA
 ```
 
 The image names `webserver`, `daemon` and `code-server` are the ones the
-deploy workflow pushes too. Before pushing, run the root README's
-[image check](../../README.md#5-build-and-push-the-images) against them, with
-`dagster-<image>` replaced by `<image>` in its commands: it starts each image
-as the module does, against a local storage emulator, and catches in seconds
-what would otherwise fail a slow apply. Then:
+deploy workflow pushes too.
+
+**Check the images before you push them.** A Cloud Run revision that fails at
+start costs a slow failed apply; the same failure shows here in seconds. This
+is the check this repository's CI runs on this directory. The state bucket is
+a local storage emulator, [fake-gcs-server](https://github.com/fsouza/fake-gcs-server),
+because the code server reads its storage at start. Your Application Default
+Credentials only let the other Google clients be built; nothing reaches
+Google Cloud:
 
 ```sh
+docker network create dagster-check
+docker run -d --name check-gcs --network dagster-check -p 127.0.0.1:4443:4443 \
+  fsouza/fake-gcs-server:1.56.1 -scheme http -backend memory -port 4443 -public-host check-gcs:4443
+sleep 3
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:4443/storage/v1/b?project=check" -d '{"name":"check"}'
+
+check_env=(-v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro"
+  -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json -e STORAGE_EMULATOR_HOST=http://check-gcs:4443
+  -e GCP_PROJECT_ID=$PROJECT -e GCP_REGION=$REGION -e DAGSTER_LOGS_BUCKET=check
+  -e DAGSTER_STATE_BUCKET=check -e DAGSTER_STATE_PREFIX=dagster -e CODE_SERVER_HOST_PIPELINE=localhost)
+
+# 1. Every image loads the instance (catches a class dagster.yaml names that the image cannot import).
+for image in webserver daemon code-server; do
+  docker run --rm --network dagster-check "${check_env[@]}" "$REGISTRY/$image:$TAG" \
+    dagster instance info >/dev/null && echo "$image: ok"
+done
+
+# 2. Each image starts with the command the module gives it, sharing one network as in the service.
+docker run -d --name check-code-server --network dagster-check "${check_env[@]}" "$REGISTRY/code-server:$TAG" \
+  dagster api grpc --host 0.0.0.0 --port 3030 --module-name my_pipeline.definitions
+docker run -d --name check-webserver --network container:check-code-server "${check_env[@]}" \
+  "$REGISTRY/webserver:$TAG" dagster-webserver --host 0.0.0.0 --port 3000
+docker run -d --name check-daemon --network container:check-code-server "${check_env[@]}" \
+  "$REGISTRY/daemon:$TAG" dagster-daemon run
+sleep 30
+docker exec check-code-server dagster api grpc-health-check --port 3030
+docker exec check-webserver python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:3000/server_info').read())"
+docker ps --filter name=check-daemon --format '{{.Names}} {{.Status}}'   # still Up
+docker logs check-daemon 2>&1 | tail -20
+curl -s "http://127.0.0.1:4443/storage/v1/b/check/o?prefix=dagster/" | grep -o '"name":"[^"]*"'   # Dagster's state, in the bucket
+docker rm -f check-code-server check-webserver check-daemon check-gcs && docker network rm dagster-check
+```
+
+Expect `ok` three times, `gRPC connection successful`, the Dagster version
+from `/server_info`, the daemon still `Up`, and heartbeat objects under
+`dagster/daemons/heartbeats/`. If the daemon starts before the code server
+serves, its log shows a gRPC `UNAVAILABLE ... Connection refused` traceback
+for `127.0.0.1:3030`. That is expected: the daemon keeps running and
+connects once the code server is up (seen with the code server's start
+delayed by 25 seconds: the daemon stayed up and all five heartbeats landed).
+The bucket sensor stays off here (no Pub/Sub subscription is set outside
+Cloud Run), so it logs nothing.
+
+Then push. Without a `gcloud` user login (you skipped `configure-docker` in
+step 2), log Docker in with an access token first. If `configure-docker` was
+ever run on this machine, it left a `credHelpers` entry for this host in
+`~/.docker/config.json`, Docker keeps using that helper, and the push fails
+with "error getting credentials": remove the entry, or use a separate
+`DOCKER_CONFIG` directory (root README,
+[step 5](../../README.md#5-build-and-push-the-images)).
+
+```sh
+# Without a gcloud user login only:
+gcloud auth application-default print-access-token \
+  | docker login -u oauth2accesstoken --password-stdin "https://$REGION-docker.pkg.dev"
+
 for image in webserver daemon code-server; do docker push "$REGISTRY/$image:$TAG"; done
 ```
 
@@ -231,21 +316,38 @@ tofu plan -concise -out=tfplan
 tofu apply tfplan
 ```
 
-In `terraform.tfvars`: the project, region and `name_prefix`;
-`iap_allowed_domain` (your `DOMAIN`); `artifact_registry_repository` (your
-`AR_REPO`) and `github_repository` (your `GITHUB_REPO`), which the deploy
-identity admits; and the three images as `$REGISTRY/<image>:$TAG`. Leave
-`hostname` commented out for now (step 8).
+In `terraform.tfvars`: `project_id`, `region` and `name_prefix` (your
+`NAME_PREFIX`); `iap_allowed_domain` (your `DOMAIN`);
+`artifact_registry_repository` (your `AR_REPO`); `github_repository` (your
+`GITHUB_REPO`), which the deploy identity admits; and the three images.
+`terraform.tfvars` cannot read shell variables, so print the image lines and
+paste them in:
 
-The offline, mocked plan in CI counts 51 resources to add for this directory
-as shipped with a bucket to create (53 with a hostname), so expect about
-that; the live count has not been checked. Among them: the service named
-`<name_prefix>`, the run-worker Job `<name_prefix>-run-worker-pipeline`, the
-tick Job `<name_prefix>-tick-pipeline` and its Cloud Scheduler job, the
-sensor's bucket, topic, notification and subscription, the Eventarc trigger
-and the workflow that wake the instance behind IAP, the state and logs
-buckets, the deploy identity's pool, provider and account, the service
-accounts and their grants.
+```sh
+for image in webserver daemon code-server; do
+  printf '%-17s = "%s"\n' "$(echo "${image}_image" | tr - _)" "$REGISTRY/$image:$TAG"
+done
+```
+
+Leave `hostname` commented out for now (step 8).
+
+**Without deploy on merge**, set `github_repository = null` (or delete the
+line): the module then creates no deploy identity, step 7 does not apply,
+and you move images with `tofu apply` instead (root README,
+["Images move with your deploys"](../../README.md#images-move-with-your-deploys--dont-apply-with-stale-pins)).
+Keep the three image lines in `terraform.tfvars` in that case and change them
+on each deploy, since nothing else rolls the images.
+
+What to expect, with one schedule and one bucket sensor whose bucket this
+root creates: a real plan with no hostname and no deploy identity counted
+**39 to add**. The deploy identity adds 12 and a hostname 2 (counted from
+the offline, mocked plan), so 51 for this directory as shipped and 53 with a
+hostname. Among them: the service named `<name_prefix>`, the run-worker Job
+`<name_prefix>-run-worker-pipeline`, the tick Job `<name_prefix>-tick-pipeline`
+and its Cloud Scheduler job, the sensor's bucket, topic, notification and
+subscription, the Eventarc trigger and the workflow that wake the instance
+behind IAP, the state and logs buckets, the deploy identity's pool, provider
+and account, the service accounts and their grants.
 
 Right after the APIs are enabled, Eventarc has refused the trigger with a 403
 naming Pub/Sub for a few minutes, and the relay's token grant has taken about
@@ -262,6 +364,9 @@ tofu output images   # each image's source: "live"
 ```
 
 ## 7. Deploy on merge
+
+Skip this step if you set `github_repository = null` in step 6; delete
+`.github/workflows/deploy-dagster.yml` from your copy too.
 
 Commit everything, push it to `GITHUB_REPO`, and give the workflow its two
 repository variables from the outputs:
