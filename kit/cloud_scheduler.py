@@ -650,6 +650,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # Dagster's storage imports alembic, whose plugin setup logs several INFO
+    # lines on every tick before any line of ours.
+    logging.getLogger("alembic").setLevel(logging.WARNING)
     if os.getcwd() not in sys.path:
         sys.path.insert(0, os.getcwd())
     try:

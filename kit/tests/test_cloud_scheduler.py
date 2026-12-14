@@ -621,6 +621,9 @@ def test_cli_tick_fires_and_is_idempotent(make_instance):
     second = run_cli(home, *tick_args("every_minute"))
     assert first.returncode == 0, first.stderr
     assert second.returncode == 0, second.stderr
+    # The tick logs at INFO, but not alembic's plugin setup lines from Dagster's
+    # storage (several per tick, before any Dagster line).
+    assert "INFO alembic" not in first.stderr, first.stderr
 
     fired = runs(instance, "every_minute")
     # Two calls in the same minute fire once; across a minute boundary, twice.
