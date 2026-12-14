@@ -1,0 +1,37 @@
+# Copy to terraform.tfvars (git-ignored) and replace every value. Nothing here
+# has a working default: the images are the ones you built and pushed, and the
+# region is the one your Artifact Registry repository is in.
+#
+#   cp terraform.tfvars.example terraform.tfvars
+#
+# The bucket sensors and schedules are not set here: the kit's exports write
+# them into bucket_sensors.auto.tfvars.json and schedules.auto.tfvars.json,
+# which tofu loads on its own. main.tf creates the bucket each sensor watches,
+# by the name in that file; set create_sensor_buckets = false below if it
+# exists already.
+
+project_id = "my-project"
+region     = "us-central1"
+
+# Prefix of every project-unique name, 6-20 characters. If you change it,
+# change your dagster.yaml to match before you build: the run launcher's
+# `pipeline: <name_prefix>-run-worker-pipeline` and the scheduler's
+# `name_prefix: <name_prefix>`.
+name_prefix = "dagster"
+
+webserver_image = "us-central1-docker.pkg.dev/my-project/dagster/dagster-webserver:TAG"
+daemon_image    = "us-central1-docker.pkg.dev/my-project/dagster/dagster-daemon:TAG"
+
+code_locations = {
+  pipeline = {
+    image             = "us-central1-docker.pkg.dev/my-project/dagster/dagster-code-server:TAG"
+    module_name       = "my_pipeline.definitions"
+    port              = 3030
+    run_worker_cpu    = "1"
+    run_worker_memory = "2Gi"
+  }
+}
+
+# Optional.
+# create_sensor_buckets = false            # the sensor's bucket exists already
+# labels                = { env = "dev" }  # on every resource that takes labels

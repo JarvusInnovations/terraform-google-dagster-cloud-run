@@ -1,0 +1,17 @@
+# Build fixture for CI's "Kit image check": the dependencies a consumer of the
+# no-SQL on-demand setup installs (see the README's quick start), locked so the
+# check builds the kit's Containerfile with --frozen as a consumer would. Not
+# installed as a package, like a consumer project without a build backend.
+[project]
+name = "kit-image-check"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "dagster>=1.13.33",
+    "dagster-contrib-gcp>=0.0.10",
+    "dagster-gcp>=0.29.33",
+    "dagster-gcs-storage==0.1.0",
+    "dagster-webserver>=1.13.33",
+    "google-cloud-pubsub>=2.44.1",
+    "google-cloud-scheduler>=2.21.0",
+]

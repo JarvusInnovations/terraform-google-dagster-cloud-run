@@ -50,7 +50,7 @@ resource "google_sql_database_instance" "dagster" {
 }
 
 module "dagster" {
-  source = "../.." # registry consumers: JarvusInnovations/dagster-cloud-run/google
+  source = "../.." # your copy: "JarvusInnovations/dagster-cloud-run/google" with version = "~> 0.6" (Terraform), or "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0" (OpenTofu); see the README's "Module source and versions"
 
   project_id                = var.project_id
   region                    = var.region

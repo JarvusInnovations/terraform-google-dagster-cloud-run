@@ -407,6 +407,20 @@ or a `db_password` without a connection name fails at plan time. The consumer's
 images must then carry the storage backend's package and a `dagster.yaml` that
 configures it.
 
+The backend the kit supports is
+[`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/), a
+separate, public, experimental package on PyPI that keeps run, event-log and
+schedule state in one bucket (the [state bucket](#state-bucket-state_bucket)).
+The kit ships a `dagster.yaml` template for it beside the Cloud SQL one
+([deployment-kit.md](deployment-kit.md#dagsteryaml-templates)). The README
+names the package version and the Dagster range each module release is tested
+with (`dagster-gcs-storage` 0.1.0, Dagster 1.13.31 to 1.13.33, the range that
+package admits), points to the package's own statement of its status and
+limits, and compares the module's state-bucket grant with the bucket
+permissions the package says it needs. Any other backend that keeps its state
+in the state bucket works the same way; the module does not depend on the
+package.
+
 ### State bucket (`state_bucket`)
 
 Optional, usable with or without Cloud SQL. `state_bucket = { name, create,

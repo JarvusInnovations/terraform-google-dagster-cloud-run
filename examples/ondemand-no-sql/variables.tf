@@ -4,9 +4,14 @@ variable "project_id" {
 }
 
 variable "region" {
-  description = "GCP region"
+  description = "GCP region for Cloud Run, the buckets and Cloud Scheduler (e.g. the region of your Artifact Registry repository)"
   type        = string
-  default     = "us-central1"
+}
+
+variable "name_prefix" {
+  description = "Prefix of every project-unique name (6-20 characters). Not \"dagster\"? Change the run-worker Job name and the scheduler's name_prefix in your dagster.yaml to match"
+  type        = string
+  default     = "dagster"
 }
 
 variable "webserver_image" {
@@ -26,7 +31,7 @@ variable "iap_allowed_domain" {
 }
 
 variable "code_locations" {
-  description = "Code locations — on-demand mode requires exactly one entry"
+  description = "Code locations, on-demand mode requires exactly one entry. No default: the code-server image is yours (see terraform.tfvars.example)"
   type = map(object({
     image             = string
     module_name       = string
@@ -34,15 +39,6 @@ variable "code_locations" {
     run_worker_cpu    = string
     run_worker_memory = string
   }))
-  default = {
-    pipeline = {
-      image             = "us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-code-server:latest"
-      module_name       = "my_pipeline.definitions"
-      port              = 3030
-      run_worker_cpu    = "1"
-      run_worker_memory = "2Gi"
-    }
-  }
 }
 
 variable "ondemand_daemon" {
@@ -83,4 +79,16 @@ variable "schedules" {
     code_location = optional(string)
   }))
   default = {}
+}
+
+variable "create_sensor_buckets" {
+  description = "Create the buckets the bucket sensors watch (named in bucket_sensors.auto.tfvars.json) in this root module. false when they already exist"
+  type        = bool
+  default     = true
+}
+
+variable "labels" {
+  description = "Labels for every resource that takes them: the module's and the sensor buckets"
+  type        = map(string)
+  default     = {}
 }

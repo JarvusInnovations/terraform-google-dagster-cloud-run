@@ -16,8 +16,10 @@ beside this package.
 import dagster as dg
 from bucket_sensor import BucketEvent, bucket_sensor
 
-# Replace with your bucket. It is declared in code, so changing it here and
-# re-running the export is how the notification moves.
+# Replace with your bucket: a new, globally unique name, which the example's
+# main.tf creates (create_sensor_buckets), or one that exists. It is declared
+# only here: changing it and re-running the export moves the notification.
+# The example's plan refuses this placeholder.
 LANDING_BUCKET = "my-landing-bucket"
 
 

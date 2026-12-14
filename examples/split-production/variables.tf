@@ -37,7 +37,7 @@ variable "data_bucket" {
 }
 
 variable "code_locations" {
-  description = "Code locations; split mode supports any number"
+  description = "Code locations; split mode supports any number. No default: the code-server image is yours"
   type = map(object({
     image             = string
     module_name       = string
@@ -45,13 +45,4 @@ variable "code_locations" {
     run_worker_cpu    = string
     run_worker_memory = string
   }))
-  default = {
-    pipeline = {
-      image             = "us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-code-server:latest"
-      module_name       = "my_pipeline.definitions"
-      port              = 3030
-      run_worker_cpu    = "2"
-      run_worker_memory = "4Gi"
-    }
-  }
 }

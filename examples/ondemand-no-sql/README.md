@@ -2,10 +2,25 @@
 
 `on-demand` topology with **no SQL database**: webserver, daemon and a single
 code server share one Cloud Run Service that scales to zero, and Dagster's run,
-event-log and schedule storage is a backend that keeps its state in a GCS
-bucket. With no Cloud SQL instance, the deployment costs nothing at rest
+event-log and schedule storage is
+[`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/), an
+experimental backend on PyPI that keeps its state in a GCS bucket. With no Cloud SQL instance, the deployment costs nothing at rest
 beyond the objects it stores. See the root README's
 ["Running without Cloud SQL"](../../README.md#running-without-cloud-sql).
+
+**To deploy it, follow the root README's
+[quick start](../../README.md#start-here-scale-to-zero-no-sql-database)**,
+which is the walk-through for this directory from an empty project to a run
+launched by a file landing in a bucket. This page explains what is in the
+directory.
+
+Everything it needs is public: this repository, PyPI and the container
+images the kit's Containerfile builds on. It is tested with
+`dagster-gcs-storage` 0.1.0 and Dagster 1.13.31 to 1.13.33; see the root
+README's ["Running without Cloud SQL"](../../README.md#running-without-cloud-sql)
+for what that backend does not support (its
+[status and limits](https://github.com/JarvusInnovations/dagster-gcs-storage#status-and-limits))
+and the bucket permissions it needs, which are what the module grants.
 
 ## How this differs from consolidated-starter
 
@@ -24,15 +39,19 @@ beyond the objects it stores. See the root README's
 
 ## What your images must provide
 
-The module only supplies infrastructure; the storage backend is yours:
+The module only supplies infrastructure; the images carry the storage
+backend (the quick start's steps 3 and 4 do both):
 
-1. Install the storage backend's Python package in the webserver, daemon and
-   code-server images (the run worker uses the code-server image).
-2. Replace the `storage:` block of [`kit/dagster.yaml.tmpl`](../../kit/dagster.yaml.tmpl)
-   with the backend's configuration, reading the bucket and prefix from
-   `DAGSTER_STATE_BUCKET` / `DAGSTER_STATE_PREFIX` through Dagster's `env:`
-   indirection. Keep the `CloudRunRunLauncher` and `GCSComputeLogManager`
-   blocks as they are.
+1. Depend on the backend in your project, so `uv.lock` pins it and the kit's
+   Containerfile installs it in the webserver, daemon and code-server images
+   (the run worker uses the code-server image):
+   `uv add "dagster-gcs-storage==0.1.0" dagster dagster-webserver dagster-gcp dagster-contrib-gcp google-cloud-pubsub google-cloud-scheduler`.
+2. Use [`kit/dagster-bucket-state.yaml.tmpl`](../../kit/dagster-bucket-state.yaml.tmpl)
+   as your `dagster.yaml`. Its `storage:` block reads the bucket and prefix
+   from `DAGSTER_STATE_BUCKET` / `DAGSTER_STATE_PREFIX`, which `main.tf`'s
+   `state_bucket` (with `prefix = "dagster"`) makes the module set. Turn on
+   its `scheduler:` switch; keep the `CloudRunRunLauncher` and
+   `GCSComputeLogManager` blocks as they are.
 3. With `ondemand_daemon = "none"`, also remove the `run_coordinator:` block
    (or set Dagster's default run coordinator) so the webserver launches runs
    directly; the queued coordinator needs the daemon.
@@ -66,7 +85,8 @@ wake_time_zone = "America/New_York"
 
 [`my_pipeline/definitions.py`](my_pipeline/definitions.py) declares one
 bucket sensor, `landing_files`: an object landing under `incoming/` in
-`my-landing-bucket` (replace it with yours) starts one run of `ingest_file`.
+`my-landing-bucket` (replace it with yours; `main.tf` creates it) starts one
+run of `ingest_file`.
 That decorator is the only place the sensor is declared.
 [`bucket_sensors.auto.tfvars.json`](bucket_sensors.auto.tfvars.json) is what
 the kit's export writes from it, and `main.tf` passes it to the module as
@@ -79,38 +99,33 @@ lands. See the root README's
 ["Bucket sensors"](../../README.md#bucket-sensors) for the trade-offs and
 cost. Enable `pubsub.googleapis.com` first.
 
-## Walk-through
+## Inputs
 
-Image build and `tofu apply` follow
-[`consolidated-starter`](../consolidated-starter/README.md); skip its Cloud
-SQL steps and the `sqladmin.googleapis.com` API. Three additions:
+Copy [`terraform.tfvars.example`](terraform.tfvars.example) to
+`terraform.tfvars` (git-ignored) and set every value. The project, region,
+images and `code_locations` have no default, so a missing one fails the plan
+instead of deploying a placeholder. If you set `name_prefix` to anything but
+`dagster`, change two lines of your `dagster.yaml` before you build: the run
+launcher's `pipeline: <name_prefix>-run-worker-pipeline` and the scheduler's
+`name_prefix: <name_prefix>`. The schedules and bucket sensors come from the
+generated `*.auto.tfvars.json` files, which `tofu` loads on its own.
 
-1. Copy [`kit/bucket_sensor.py`](../../kit/bucket_sensor.py) and
-   [`kit/cloud_scheduler.py`](../../kit/cloud_scheduler.py) to your build
-   context root, beside `my_pipeline/`, and add their dependencies
-   (`uv add google-cloud-pubsub google-cloud-scheduler`).
-2. In your `deploy/dagster.yaml`, uncomment the `scheduler:` block of
-   [`kit/dagster.yaml.tmpl`](../../kit/dagster.yaml.tmpl) (the switch), so the
-   tick Job fires schedules and Dagster expects no scheduler daemon.
-3. After building the code-server image and before `tofu apply`, export the
-   bucket sensors and the schedules from that image into this directory:
+The sensor's bucket must exist before `tofu apply` (the module creates its
+notification but never the bucket), so `main.tf` creates it: one
+`google_storage_bucket.sensor` per bucket named in
+`bucket_sensors.auto.tfvars.json`, private and in `region`, whose name it
+passes on to the module through a `locals` map so the notification waits for
+the bucket. The name is typed once, as `LANDING_BUCKET` in
+`my_pipeline/definitions.py`; the plan fails while it is still the
+placeholder `my-landing-bucket`. Only the apply needs the bucket; the plan
+reads nothing from it. For a bucket that already exists, set
+`create_sensor_buckets = false`. `labels` labels it and everything the module
+creates that takes labels. See the root README's
+["Bucket sensors"](../../README.md#bucket-sensors).
 
-   ```sh
-   docker run --rm -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
-     python -m bucket_sensor export --module my_pipeline.definitions \
-     --code-location pipeline --out /out/bucket_sensors.auto.tfvars.json
-   docker run --rm -v "$PWD:/out" -w /opt/dagster "$CODE_SERVER_IMAGE" \
-     python -m cloud_scheduler export --module my_pipeline.definitions \
-     --code-location pipeline --out /out/schedules.auto.tfvars.json
-   tofu apply -var project_id=... -var webserver_image=... -var daemon_image=...
-   ```
-
-   `--code-location` is the `code_locations` key (`pipeline` here). Each
-   export exits non-zero, leaving the previous file in place, when the
-   definitions do not import, two sensors or schedules share a name, or a
-   schedule's cron cannot run on Cloud Scheduler.
-
-Reach the UI the same way (`gcloud run services proxy dagster
---region=<region>`). To try it, copy a file to
-`gs://my-landing-bucket/incoming/` with the instance scaled to zero: it wakes,
-the `landing_files` tick shows in the UI, and one run launches.
+Once applied, the UI is private; reach it with
+`gcloud run services proxy <name_prefix> --region=<region>` (the service is
+named after `name_prefix`, `dagster` by default), or see the quick start's
+["Open the UI"](../../README.md#8-open-the-ui) for other ways. To try it, copy
+a file to `gs://<your bucket>/incoming/` with the instance scaled to zero: it
+wakes, the `landing_files` tick shows in the UI, and one run launches.

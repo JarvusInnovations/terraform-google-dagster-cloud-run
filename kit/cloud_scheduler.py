@@ -604,11 +604,17 @@ def render(schedules: dict[str, dict[str, Any]]) -> str:
     return json.dumps({"schedules": schedules}, indent=2, sort_keys=True) + "\n"
 
 
+EXPORT_FILE_MODE = 0o644
+
+
 def export(module_name: str, code_location: str, out_path: str) -> dict[str, dict[str, Any]]:
     schedules = collect(load_definitions(module_name), code_location)
     directory = os.path.dirname(os.path.abspath(out_path))
     with tempfile.NamedTemporaryFile("w", dir=directory, prefix=".schedules.", delete=False) as tmp:
         tmp.write(render(schedules))
+    # A temp file is created 0600; the generated file is read by tofu, CI and
+    # people, often as another user than the container that wrote it.
+    os.chmod(tmp.name, EXPORT_FILE_MODE)
     os.replace(tmp.name, out_path)
     return schedules
 
@@ -644,6 +650,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # Dagster's storage imports alembic, whose plugin setup logs several INFO
+    # lines on every tick before any line of ours.
+    logging.getLogger("alembic").setLevel(logging.WARNING)
     if os.getcwd() not in sys.path:
         sys.path.insert(0, os.getcwd())
     try:

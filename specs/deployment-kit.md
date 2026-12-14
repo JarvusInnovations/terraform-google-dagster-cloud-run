@@ -18,6 +18,18 @@ A multi-target `Containerfile` template producing, from one build context:
 Requirements:
 
 - Dependencies installed with `uv` from the consumer's `pyproject.toml`/`uv.lock`.
+- The build context root is `/opt/dagster` in the image and is on every process's
+  import path (`PYTHONPATH`), not only the working directory. The kit's
+  `cloud_scheduler.py` and `bucket_sensor.py` sit there beside the consumer's
+  package, and `dagster.yaml` names a class in one of them, so the console scripts
+  (`dagster-webserver`, `dagster-daemon`, the run worker's `dagster api
+  execute_run`), which do not add the working directory to the path, must import
+  them too. CI builds the three targets with the scheduler switch on and loads the
+  Dagster instance in each.
+- `workspace.yaml` is in the working directory (`/opt/dagster`) as well as in
+  `DAGSTER_HOME`: `dagster-webserver` and `dagster-daemon run` read it from the
+  working directory, and the module starts them with no `-w`. CI starts each
+  target with the module's container command and waits until it serves.
 - The same image set works in every deployment mode — mode is a Terraform concern,
   never baked into the image.
 - Image tagging/pushing is the consumer's CI's job. Deploys flow through
@@ -27,15 +39,41 @@ Requirements:
   (`module-interface.md`, "Images a deploy workflow moves"), where a merge
   rolls the images and `tofu apply` is kept for everything else.
 
-## `dagster.yaml` template
+## `dagster.yaml` templates
 
-Instance config template with env-placeholder wiring for:
+Two instance config templates, identical but for the `storage:` block, with
+env-placeholder wiring for:
 
-- Postgres storage via the Cloud SQL Unix socket
+- Storage: in `dagster.yaml.tmpl`, Postgres via the Cloud SQL Unix socket; in
+  `dagster-bucket-state.yaml.tmpl`, bucket state through
+  [`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/)'s
+  `GCSDagsterStorage`, reading the bucket from `DAGSTER_STATE_BUCKET` and the
+  key prefix from `DAGSTER_STATE_PREFIX` (so it needs `state_bucket.prefix`
+  set, which the module turns into that variable; the template says so and
+  says what to delete without one), and leaving every other backend setting
+  at the package's default
 - `dagster_contrib_gcp.cloud_run.run_launcher.CloudRunRunLauncher` with
   `job_name_by_code_location` populated from the module's run-worker Job name
   outputs
 - GCS compute-log manager
+- the commented `scheduler:` switch for
+  [schedules on Cloud Scheduler](#schedules-on-cloud-scheduler)
+
+The bucket-state template is the no-SQL setup's
+([module-interface.md](module-interface.md#no-sql-database-cloud_sql_connection_name--null-the-default)).
+The consumer installs the package from PyPI in their own project (`uv add`),
+so their `uv.lock` pins its version and the Containerfile needs nothing
+extra. The kit is tested with `dagster-gcs-storage` 0.1.0 on the Dagster range
+that package admits (1.13.31 to 1.13.33). The kit's own `pyproject.toml` must
+not ask for a Dagster newer than the bottom of that range, and the kit's tests
+run in CI on the lock's Dagster and on the bottom of the range.
+
+CI builds the three targets with the bucket-state template and the package
+from PyPI (the scheduler switch on), starts each target as the module does
+against a storage emulator ([fake-gcs-server](https://github.com/fsouza/fake-gcs-server),
+the one the package's own CI uses), runs the tick once, and checks that the
+instance's state landed in the emulated bucket under the prefix and that the
+webserver reads it back.
 
 ## `workspace.yaml` template
 
@@ -131,7 +169,10 @@ second case is a retry whose first attempt queued the run and then failed at
 the wake: the retry is deduplicated and submits nothing, yet the run still
 needs a daemon. A tick that evaluated to a skip, or found its cron time already
 fired with nothing left in the queue, wakes nothing. A failed wake request
-fails the tick, so the tick Job's retry tries the wake again.
+fails the tick, so the tick Job's retry tries the wake again. The tick logs
+at INFO, except the `alembic` logger, which it sets to WARNING: Dagster's
+storage imports alembic, whose plugin setup otherwise prints several INFO
+lines on every tick.
 
 **The export.** `python -m cloud_scheduler export --module <definitions module>
 --code-location <key> --out schedules.auto.tfvars.json` loads the definitions and

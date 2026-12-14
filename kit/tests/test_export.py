@@ -91,6 +91,17 @@ def test_no_bucket_sensors_writes_an_empty_map(defs_module, tmp_path):
     assert json.loads(out.read_text()) == {"bucket_sensors": {}}
 
 
+def test_writes_a_file_others_can_read(defs_module, tmp_path):
+    # Run in a container as root, a 0600 file would be unreadable by tofu and CI.
+    module = defs_module("defs = dg.Definitions(jobs=[ingest_file])\n")
+    out = tmp_path / "bucket_sensors.auto.tfvars.json"
+    assert run_export(module, out) == 0
+    assert out.stat().st_mode & 0o777 == 0o644
+    out.chmod(0o600)
+    assert run_export(module, out) == 0
+    assert out.stat().st_mode & 0o777 == 0o644
+
+
 def test_fails_when_the_module_does_not_import(defs_module, tmp_path, capsys):
     module = defs_module("raise RuntimeError('needs a secret at import')\n")
     out = tmp_path / "out.json"

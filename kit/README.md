@@ -18,6 +18,14 @@ runs".
 - [`dagster.yaml.tmpl`](dagster.yaml.tmpl) — Dagster instance config: Postgres
   storage over the Cloud SQL Unix socket, `CloudRunRunLauncher` wired to the
   module's run-worker Job names, GCS compute logs.
+- [`dagster-bucket-state.yaml.tmpl`](dagster-bucket-state.yaml.tmpl) — the
+  same, with no SQL database: run, event-log and schedule state in the
+  module's state bucket through
+  [`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/)
+  (experimental; tested with 0.1.0 on Dagster 1.13.31 to 1.13.33). It reads
+  `DAGSTER_STATE_BUCKET` and `DAGSTER_STATE_PREFIX`, so set
+  `state_bucket.prefix`, or delete its `prefix` lines. See the root README's
+  ["Running without Cloud SQL"](../README.md#running-without-cloud-sql).
 - [`workspace.yaml.tmpl`](workspace.yaml.tmpl) — one gRPC entry per code
   location.
 - [`bucket_sensor.py`](bucket_sensor.py) — the `bucket_sensor` decorator (a
@@ -71,7 +79,8 @@ Provenance below), not an invented templating layer:
    part to keep in sync with the module, for no benefit over a plain
    find-and-replace done once at setup.
 2. **Runtime values** (the Postgres URL secret, `GCP_PROJECT_ID`,
-   `GCP_REGION`, `DAGSTER_LOGS_BUCKET`) — Dagster's own `env:` config
+   `GCP_REGION`, `DAGSTER_LOGS_BUCKET`, `DAGSTER_STATE_BUCKET`,
+   `DAGSTER_STATE_PREFIX`) — Dagster's own `env:` config
    indirection, left untouched in the templates. These resolve from process
    environment variables the Terraform module sets on each container at
    deploy time (`main.tf`'s `common_env`, plus the `DAGSTER_POSTGRES_URL`

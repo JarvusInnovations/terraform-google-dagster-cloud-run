@@ -264,6 +264,24 @@ def test_default_running_schedule_with_no_stored_state_fires(instance):
     assert fire(instance, "nightly", at(2026, 12, 12, 7, 1)).run_ids == []
 
 
+def test_forced_run_on_a_fresh_deployment_fires_the_latest_cron_time_once(instance):
+    """A Cloud Scheduler job run by hand hours after the cron time, before the
+    schedule has ever ticked (the README's quick start, step 9)."""
+    schedule = remote_schedule(instance, "nightly")
+    assert instance.get_instigator_state(schedule.get_remote_origin_id(), schedule.selector_id) is None
+
+    # 10:00 in New York: the latest due 02:00 (07:00 UTC) is 8 hours back.
+    first = fire(instance, "nightly", at(2026, 12, 12, 15, 0, 0))
+    assert len(first.run_ids) == 1
+    [run] = runs(instance, "nightly")
+    assert run.tags[SCHEDULED_EXECUTION_TIME_TAG] == "2026-12-12T07:00:00+00:00"
+
+    # Forced again before the next cron time: nothing, and no failure.
+    again = fire(instance, "nightly", at(2026, 12, 12, 15, 5, 0))
+    assert again.fired and again.run_ids == [] and not again.errors
+    assert len(runs(instance, "nightly")) == 1
+
+
 def test_default_running_schedule_switched_off_and_reset(instance, cloud):
     schedule = remote_schedule(instance, "nightly")
     instance.stop_schedule(schedule.get_remote_origin_id(), schedule.selector_id, schedule)
@@ -621,6 +639,9 @@ def test_cli_tick_fires_and_is_idempotent(make_instance):
     second = run_cli(home, *tick_args("every_minute"))
     assert first.returncode == 0, first.stderr
     assert second.returncode == 0, second.stderr
+    # The tick logs at INFO, but not alembic's plugin setup lines from Dagster's
+    # storage (several per tick, before any Dagster line).
+    assert "INFO alembic" not in first.stderr, first.stderr
 
     fired = runs(instance, "every_minute")
     # Two calls in the same minute fire once; across a minute boundary, twice.
@@ -808,6 +829,17 @@ def test_export_no_schedules_writes_an_empty_map(defs_module, tmp_path):
     out = tmp_path / "out.json"
     assert run_export(module, out) == 0
     assert json.loads(out.read_text()) == {"schedules": {}}
+
+
+def test_export_writes_a_file_others_can_read(defs_module, tmp_path):
+    # Run in a container as root, a 0600 file would be unreadable by tofu and CI.
+    module = defs_module("defs = dg.Definitions(jobs=[noop_job])\n")
+    out = tmp_path / "schedules.auto.tfvars.json"
+    assert run_export(module, out) == 0
+    assert out.stat().st_mode & 0o777 == 0o644
+    out.chmod(0o600)
+    assert run_export(module, out) == 0
+    assert out.stat().st_mode & 0o777 == 0o644
 
 
 def test_export_fails_when_the_module_does_not_import(defs_module, tmp_path, capsys):
