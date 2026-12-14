@@ -6,14 +6,15 @@ serverless, no GKE cluster, no VMs.
 > **Status: pre-1.0.** Extracted from two production deployments. Interfaces
 > may change between minor versions until `v1.0.0`.
 >
-> **Which version this README describes.** This is the README on `main`, which
-> can be ahead of the latest
-> [release tag](https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run/tags).
-> Sections marked **(unreleased)** describe features that are on `main` but
-> not in a tag yet. To read the README for the version you pin, open it at
-> that tag: `https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run/blob/<tag>/README.md`.
-> How to pin a version, with Terraform or OpenTofu:
-> [Module source and versions](#module-source-and-versions).
+> **Which version this README describes.** The README is versioned with the
+> module: the copy at a
+> [release tag](https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run/tags)
+> describes that release, and the copy on `main` or another branch may
+> describe changes released after it, marked **(unreleased)**. Read the README
+> at the tag you pin:
+> `https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run/blob/<tag>/README.md`.
+> The examples below pin `v0.6.0`. How to pin a version, with Terraform or
+> OpenTofu: [Module source and versions](#module-source-and-versions).
 
 **Start here:** [Quick start: scale to zero, no SQL database](#start-here-scale-to-zero-no-sql-database)
 walks through the headline setup from an empty project to a run launched by
@@ -69,15 +70,44 @@ at rest).
   bucket's notification, and act as the service accounts it creates
   (`iam.serviceAccounts.actAs`). Owner of a sandbox project covers all of it.
 - `gcloud`, logged in as that identity (`gcloud auth login`, and
-  `gcloud auth application-default login` for the Google provider).
-- `docker`, [`uv`](https://docs.astral.sh/uv/), and OpenTofu or Terraform
-  ≥ 1.6.
-- An Artifact Registry Docker repository in your region:
-  `gcloud artifacts repositories create dagster --repository-format=docker --location=<region>`,
-  then `gcloud auth configure-docker <region>-docker.pkg.dev`.
-- The bucket your sensor watches. It must exist before `tofu apply`; the
-  module never creates it (see [Bucket sensors](#bucket-sensors) to create it
-  in the same root module).
+  `gcloud auth application-default login` for the Google provider), or
+  without a user login, as below.
+- `docker`, [`uv`](https://docs.astral.sh/uv/), `git`, and OpenTofu or
+  Terraform ≥ 1.6.
+- An Artifact Registry Docker repository in your region. Set these once, in
+  the shell you run every later step in; `AR_REPO` is any name you choose:
+
+  ```sh
+  export PROJECT=<project> REGION=<region> AR_REPO=dagster
+  gcloud artifacts repositories create "$AR_REPO" --repository-format=docker \
+    --location="$REGION" --project="$PROJECT"
+  gcloud auth configure-docker "$REGION-docker.pkg.dev"
+  ```
+
+The sensor's bucket is not a prerequisite: the example's `main.tf` creates it
+(step 7).
+
+**No `gcloud` user login?** Every `gcloud` command that calls a Google Cloud
+API in this walk-through and in [Tearing it down](#tearing-it-down) also runs
+with an access token read from a file: the global flag
+`--access-token-file=<file>`, or the environment variable
+`CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` (the `auth/access_token_file` property),
+either of which replaces the active account's credentials. Make the file from
+your Application Default Credentials (any identity that may do the steps),
+and delete it when you are done:
+
+```sh
+export CLOUDSDK_AUTH_ACCESS_TOKEN_FILE=$(mktemp)   # a new file only you can read
+gcloud auth application-default print-access-token > "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE"
+# ... the steps ...
+rm "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE" && unset CLOUDSDK_AUTH_ACCESS_TOKEN_FILE
+```
+
+The token expires after about an hour: write the file again when commands
+start failing to authenticate. It must be a real file: a process
+substitution (`<(...)`) is a pipe that can be read only once, and gcloud
+has been seen to fail with one. Docker's push (step 5) and the UI (step 8)
+have their own ways without a user login.
 
 ### 2. Enable the APIs
 
@@ -97,18 +127,25 @@ The module enables no APIs. For this setup, exactly these:
 gcloud services enable run.googleapis.com iam.googleapis.com \
   cloudresourcemanager.googleapis.com artifactregistry.googleapis.com \
   storage.googleapis.com cloudscheduler.googleapis.com pubsub.googleapis.com \
-  --project <project>
+  --project "$PROJECT"
 ```
 
 Not needed here: `sqladmin` (no Cloud SQL); `secretmanager` (only with Cloud
 SQL, `secret_grants`, `run_worker_secret_env` or `enable_dbt_hmac_keys`);
-`iamcredentials`, `eventarc` and `workflows` (only behind IAP with bucket
-sensors); `iamcredentials` and `sts` (only with `deploy_identity`).
+`eventarc` and `workflows` (only behind IAP with bucket sensors); `sts` (only
+with `deploy_identity`). `iamcredentials.googleapis.com` is needed behind IAP
+with bucket sensors, with `deploy_identity`, and for one option of step 8:
+an ID token minted by impersonating a service account
+(`--impersonate-service-account`), which also needs
+`roles/iam.serviceAccountTokenCreator` on that account (Owner does not
+include it).
 
 ### 3. Lay out your project
 
 ```sh
-REPO=<a clone of this repository, checked out at the tag you pin>
+git clone --depth 1 --branch v0.6.0 \
+  https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run.git
+REPO=$PWD/terraform-google-dagster-cloud-run   # the kit and the example, at the tag you pin
 uv init --bare --python 3.12 my-pipeline && cd my-pipeline   # or your own project
 uv add "dagster-gcs-storage==0.1.0" dagster dagster-webserver dagster-gcp \
   dagster-contrib-gcp google-cloud-pubsub google-cloud-scheduler
@@ -140,9 +177,15 @@ build's `uv sync`.
 Then:
 
 - In `tf/main.tf`, replace `source = "../.."` with the module source
-  ([Module source and versions](#module-source-and-versions)).
-- In `my_pipeline/definitions.py`, set `LANDING_BUCKET` to your sensor's
-  bucket.
+  ([Module source and versions](#module-source-and-versions)): for OpenTofu
+  `source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0"`,
+  for Terraform `source = "JarvusInnovations/dagster-cloud-run/google"` with
+  `version = "~> 0.6"`.
+- In `my_pipeline/definitions.py`, set `LANDING_BUCKET` to the bucket the
+  sensor watches: a new, globally unique name (`tf/main.tf` creates it), or a
+  bucket that exists (then set `create_sensor_buckets = false` in step 7).
+  The name is typed only here; the plan fails while it is still the
+  placeholder `my-landing-bucket`.
 
 ### 4. Edit `deploy/dagster.yaml`
 
@@ -165,15 +208,22 @@ Keep the run launcher, the queued run coordinator and the compute-log blocks.
 ### 5. Build and push the images
 
 ```sh
-export REGION=<region> PROJECT=<project>
-export REGISTRY=$REGION-docker.pkg.dev/$PROJECT/dagster
-export TAG=$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M)
+export REGISTRY=$REGION-docker.pkg.dev/$PROJECT/$AR_REPO
+export TAG=$(date +%Y%m%d-%H%M%S)   # new on every build
 
 docker build -f Containerfile --target webserver   -t "$REGISTRY/dagster-webserver:$TAG" .
 docker build -f Containerfile --target daemon      -t "$REGISTRY/dagster-daemon:$TAG" .
 docker build -f Containerfile --target code-server -t "$REGISTRY/dagster-code-server:$TAG" \
   --build-arg DAGSTER_MODULE_NAME=my_pipeline.definitions .
 ```
+
+Give every build a new tag. With a tag that never changes, a rebuilt image is
+pushed under the old tag, `terraform.tfvars` still names the same string, and
+`tofu apply` sees no change: Cloud Run keeps running the image it resolved
+before. A commit hash works as well if `my-pipeline` is its own git repository
+and you commit before each build, but `git rev-parse` in a directory that is
+not (`uv init --bare` creates no repository) silently returns the commit of
+any repository around it, which does not change when your code does.
 
 **Check the images before you push them.** A Cloud Run revision that fails
 at start costs a slow failed apply; the same failure shows locally in
@@ -190,7 +240,7 @@ docker network create dagster-check
 docker run -d --name check-gcs --network dagster-check -p 127.0.0.1:4443:4443 \
   fsouza/fake-gcs-server:1.56.1 -scheme http -backend memory -port 4443 -public-host check-gcs:4443
 sleep 3
-curl -X POST -H 'Content-Type: application/json' "http://127.0.0.1:4443/storage/v1/b?project=check" -d '{"name":"check"}'
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:4443/storage/v1/b?project=check" -d '{"name":"check"}'
 
 check_env=(-v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro"
   -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json -e STORAGE_EMULATOR_HOST=http://check-gcs:4443
@@ -266,14 +316,23 @@ changing a sensor or schedule, never edit them.
 ```sh
 cp terraform.tfvars.example terraform.tfvars   # then set every value in it
 tofu init
-tofu apply
+tofu plan -concise -out=tfplan
+tofu apply tfplan
 ```
 
 `terraform.tfvars` takes the project, region, `name_prefix` (default
 `dagster`) and the three images (`$REGISTRY/dagster-<target>:$TAG`). The
 project, region and images have no default, so one you forget fails the plan
-instead of deploying a placeholder. The apply
-creates one Cloud Run service named `<name_prefix>`, the run-worker Job
+instead of deploying a placeholder. Optional: `create_sensor_buckets = false`
+when the sensor's bucket exists already, and `labels` for every resource that
+takes them.
+
+The plan should end `Plan: 32 to add, 0 to change, 0 to destroy.` for the
+example as shipped (one schedule, one sensor and its bucket): 31 with
+`create_sensor_buckets = false`, and more for each further sensor, schedule
+cron or `wake_schedules` entry. Only the apply needs the sensor's bucket to
+exist; the plan reads nothing from it. The apply creates the sensor's bucket,
+one Cloud Run service named `<name_prefix>`, the run-worker Job
 `<name_prefix>-run-worker-pipeline`, the tick Job `<name_prefix>-tick-pipeline`
 and its Cloud Scheduler job, the sensor's topic, notification and
 subscriptions, the logs and state buckets, the service accounts and their
@@ -297,7 +356,8 @@ The service's name is your `name_prefix` (`dagster` by default). Without a
 - Or talk to the service directly, without the proxy, with an **ID token**
   (not an access token) of any identity that holds `roles/run.invoker` on the
   service (`run.routes.invoke`; Owner has it), sent as
-  `Authorization: Bearer <ID token>` with the service URL as its audience.
+  `Authorization: Bearer <ID token>` (a service account's with the service
+  URL as its audience).
   `/server_info` answers with the Dagster version once the instance is up (the
   first request wakes it, so allow a cold start), and `/graphql` is Dagster's
   GraphQL API, which is what the UI uses:
@@ -306,6 +366,8 @@ The service's name is your `name_prefix` (`dagster` by default). Without a
   URL=$(tofu output -raw webserver_url)
   TOKEN=$(gcloud auth print-identity-token)   # a user login; for a service account add
                                               # --impersonate-service-account=<email> --audiences="$URL"
+                                              # (needs iamcredentials.googleapis.com, and
+                                              # roles/iam.serviceAccountTokenCreator on it)
   curl -H "Authorization: Bearer $TOKEN" "$URL/server_info"
   curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$URL/graphql" \
     -d '{"query":"{ workspaceOrError { ... on Workspace { locationEntries { name loadStatus } } } }"}'
@@ -314,6 +376,10 @@ The service's name is your `name_prefix` (`dagster` by default). Without a
   On Google Cloud compute (a VM, Cloud Run, Cloud Build) the metadata server
   issues the ID token for the attached service account:
   `curl -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$URL"`.
+  With no `gcloud` user login but Application Default Credentials of a user
+  (`gcloud auth application-default login`), refreshing them returns an ID
+  token as well, which Cloud Run accepts for that user:
+  `TOKEN=$(uv run --quiet --no-project --with 'google-auth[requests]' python -c 'import google.auth, google.auth.transport.requests as r; c, _ = google.auth.default(); c.refresh(r.Request()); print(c.id_token)')`.
   With a `path_prefix`, put it before `/server_info` and `/graphql`. Every
   such request wakes an `on-demand` instance and restarts its idle window
   (about 15 minutes), so a script that polls it keeps the instance up.
@@ -327,15 +393,64 @@ to zero (`gcloud storage cp <file> gs://<bucket>/incoming/`). The bucket's
 notification wakes the instance, the `landing_files` tick shows in the UI and
 one run of `ingest_file` launches. `nightly_report` fires at 6:00 New York
 time without waking anything until it queues its run. To fire it now, run its
-Cloud Scheduler job by hand (`tofu output schedule_scheduler_job_names` names
-it); see [Schedules on Cloud Scheduler](#schedules-on-cloud-scheduler) for
-what a forced run fires.
+Cloud Scheduler job by hand
+(`gcloud scheduler jobs run <job> --location="$REGION" --project="$PROJECT"`;
+`tofu output schedule_scheduler_job_names` names it). A schedule that has
+never ticked starts at its latest due cron time, so on a fresh deployment the
+first forced run launches one run, for the most recent 6:00; a second forced
+run before the next 6:00 launches nothing, which is not a failure (see
+[Schedules on Cloud Scheduler](#schedules-on-cloud-scheduler)).
+
+> **Check it without the UI.** Each of these reads with an access token, so
+> they work without a user login (step 1); `<name_prefix>` is `dagster` by
+> default.
+>
+> - **Wait before you test from zero.** Cloud Run starts an instance of each
+>   new revision before it sends traffic to it, so a first apply (and any
+>   apply that changes the service) leaves an instance up. Cloud Run keeps an
+>   idle instance for up to 15 minutes after its last request. That window is
+>   Cloud Run's own: neither Cloud Run nor the module has a setting for it
+>   (the module sets only the minimum of 0 instances in `on-demand`). So wait
+>   about 15 minutes after the apply, or after your last UI request.
+> - **Is it at zero?** The service has logged no request for 15 minutes, or
+>   the metric `run.googleapis.com/container/instance_count`
+>   (sampled every minute, visible up to 2 minutes later) shows no instance.
+> - **Did the file or the schedule do its work?** The tick Job has an
+>   execution (schedules only), the service logged the wake request, the
+>   run-worker Job has an execution, and the run logged its line
+>   (`ingesting gs://…` for the file, `nightly report` for the schedule).
+>
+> ```sh
+> # Executions of the run-worker Job, then of the tick Job
+> gcloud run jobs executions list --job=<name_prefix>-run-worker-pipeline --region="$REGION" --project="$PROJECT"
+> gcloud run jobs executions list --job=<name_prefix>-tick-pipeline --region="$REGION" --project="$PROJECT"
+> # The same through the REST API (<name_prefix>-tick-pipeline for the tick Job)
+> TOKEN=$(gcloud auth application-default print-access-token)
+> curl -s -H "Authorization: Bearer $TOKEN" \
+>   "https://run.googleapis.com/v2/projects/$PROJECT/locations/$REGION/jobs/<name_prefix>-run-worker-pipeline/executions"
+>
+> # The service's requests (a file's wake is a POST to /graphql, a tick's a GET of /server_info)
+> gcloud logging read --project="$PROJECT" --freshness=1h --limit=20 \
+>   --format='value(timestamp,httpRequest.requestMethod,httpRequest.requestUrl,httpRequest.status)' \
+>   'resource.type="cloud_run_revision" AND resource.labels.service_name="<name_prefix>" AND log_id("run.googleapis.com/requests")'
+> # The run's log line
+> gcloud logging read --project="$PROJECT" --freshness=1h --limit=5 --format='value(timestamp,textPayload)' \
+>   'resource.type="cloud_run_job" AND resource.labels.job_name="<name_prefix>-run-worker-pipeline" AND textPayload:"ingesting gs://"'
+>
+> # Instances over the last 20 minutes: no time series, or only zeros, means at zero
+> start=$(date -u -d '-20 min' +%FT%TZ 2>/dev/null || date -u -v-20M +%FT%TZ)   # GNU or macOS date
+> curl -s -G -H "Authorization: Bearer $TOKEN" "https://monitoring.googleapis.com/v3/projects/$PROJECT/timeSeries" \
+>   --data-urlencode 'filter=metric.type="run.googleapis.com/container/instance_count" AND resource.labels.service_name="<name_prefix>"' \
+>   --data-urlencode "interval.startTime=$start" --data-urlencode "interval.endTime=$(date -u +%FT%TZ)"
+> ```
 
 ### 10. Tear it down
 
-See [Tearing it down](#tearing-it-down): two buckets must be emptied first
-(emptying the state bucket deletes Dagster's run history), and some names
-stay reserved for weeks after deletion.
+See [Tearing it down](#tearing-it-down): the logs, state and sensor buckets
+must be emptied first (emptying the state bucket deletes Dagster's run
+history; the sensor's bucket is destroyed with the rest unless
+`create_sensor_buckets = false`), and some names stay reserved for weeks
+after deletion.
 
 ## Module source and versions
 
@@ -350,7 +465,7 @@ version range:
 ```hcl
 module "dagster" {
   source  = "JarvusInnovations/dagster-cloud-run/google"
-  version = "~> 0.5" # any 0.x from 0.5 on; pre-1.0 minors may change inputs, so read the release notes
+  version = "~> 0.6" # any 0.x from 0.6 on; pre-1.0 minors may change inputs, so read the release notes
   # ...
 }
 ```
@@ -363,13 +478,14 @@ takes no `version` argument; the tag is the version):
 
 ```hcl
 module "dagster" {
-  source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.5.0" # the tag you pin
+  source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0" # the tag you pin
   # ...
 }
 ```
 
 The Git form works with Terraform too. Pin the tag whose README you read
-(see the note at the top), and move it deliberately.
+(see the note at the top), clone the kit at the same tag, and move both
+deliberately.
 
 ## Usage: Cloud SQL, consolidated, IAP
 
@@ -380,7 +496,7 @@ behind IAP.
 ```hcl
 module "dagster" {
   source  = "JarvusInnovations/dagster-cloud-run/google" # or the Git source, above
-  version = "~> 0.5"
+  version = "~> 0.6"
 
   project_id                = var.project_id
   region                    = "us-central1"
@@ -746,7 +862,7 @@ OIDC token from the same invoker account `wake_schedules` uses
 (`wake_service_account_email`). With `ondemand_daemon = "none"` the plan fails:
 nothing would evaluate the sensor.
 
-**Behind IAP the wake is a relay (unreleased).** With `iap_allowed_domain` set, IAP refuses
+**Behind IAP the wake is a relay.** With `iap_allowed_domain` set, IAP refuses
 the push's OIDC token (see [Schedules in on-demand mode](#schedules-in-on-demand-mode)),
 so the push subscription is not created. In `on-demand` with the daemon
 sidecar the module instead creates one Workflows workflow,
@@ -784,25 +900,35 @@ the run worker access to the bucket with `bucket_grants` as usual.
 
 **The bucket must exist before the apply, and the module never creates it.**
 The module creates a notification on the bucket, and creating a notification
-on a bucket that does not exist fails the apply. Create it outside Terraform
-first (`gcloud storage buckets create gs://<bucket> --location=<region>`),
-or in the same root module. In the same root module, Terraform must know the
-notification waits for the bucket, but the bucket's name reaches the module
-only as a string from the exported JSON, so nothing links the two. Route the
-exported name through the bucket resource, which gives every module resource
-that reads `bucket_sensors` a dependency on it:
+on a bucket that does not exist fails the apply (the plan reads nothing from
+the bucket, so it passes either way). Create it outside Terraform first
+(`gcloud storage buckets create gs://<bucket> --location=<region>`), or in the
+same root module, as
+[`examples/ondemand-no-sql/main.tf`](examples/ondemand-no-sql/main.tf) does.
+In the same root module, Terraform must know the notification waits for the
+bucket, but the bucket's name reaches the module only as a string from the
+exported JSON, so nothing links the two. The example creates one bucket per
+name in the export, so the name is typed only in the decorator, and routes
+each name through the bucket resource, which gives every module resource that
+reads `bucket_sensors` a dependency on it:
 
 ```hcl
-resource "google_storage_bucket" "landing" {
-  name                        = "my-landing-bucket" # the bucket= in your @bucket_sensor
+resource "google_storage_bucket" "sensor" {
+  for_each = var.create_sensor_buckets ? {
+    for s in values(var.bucket_sensors) : s.bucket => coalesce(s.bucket_project, var.project_id)...
+  } : {}
+
+  name                        = each.key
+  project                     = each.value[0]
   location                    = var.region
   uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
 }
 
 locals {
   bucket_sensors = {
     for name, sensor in var.bucket_sensors : name => merge(sensor, {
-      bucket = sensor.bucket == google_storage_bucket.landing.name ? google_storage_bucket.landing.name : sensor.bucket
+      bucket = try(google_storage_bucket.sensor[sensor.bucket].name, sensor.bucket)
     })
   }
 }
@@ -813,7 +939,7 @@ module "dagster" {
 }
 ```
 
-Prefer this to `depends_on = [google_storage_bucket.landing]` on the module
+Prefer this to `depends_on = [google_storage_bucket.sensor]` on the module
 block: that makes every resource and data source in the module wait for the
 bucket, defers the module's plan-time reads while the bucket has a pending
 change, and does not work with `images_from = "live"` (see
@@ -902,8 +1028,8 @@ that have nothing to do with Dagster.
 | `roles/run.developer` | the primary account (`<name_prefix>@…`, which the webserver, daemon and code server run as) | always | What it is for: launching and cancelling run-worker Jobs. What it also allows, on **every** Cloud Run service, Job and worker pool in the project: read their configuration (images, plain environment values), delete them, run any Job with argument and environment overrides, cancel executions, and open a shell in running instances. It cannot change who has access, and deploying a new revision also needs `iam.serviceAccounts.actAs` on the resource's account, which the module grants only on its own run-worker accounts |
 | `roles/cloudsql.client` | the primary account and every run-worker account | with Cloud SQL | Connect to any Cloud SQL instance in the project (logging in still needs that database's credentials) |
 | custom role `<name_prefix>_schedule_toggle` (`cloudscheduler.jobs.get`, `list`, `pause`, `enable`) | the primary account, and each run-worker account of a location with schedules | with `schedules`, unless `schedule_pause_role = false` | See, pause and resume any Cloud Scheduler job in the project. It cannot create, change or delete one. Cloud Scheduler has no per-job IAM |
-| `roles/workflows.invoker` | the wake invoker account (`wake_service_account_email`) | (unreleased) `on-demand` with the daemon sidecar, IAP and bucket sensors | Start any Workflows workflow in the project (it runs as the workflow's own account). Workflows has no per-workflow IAM |
-| custom role `<name_prefix>_deploy_list_jobs` (`run.jobs.list`) | the deploy account | (unreleased) with `deploy_identity` | List every Cloud Run Job in the project. It changes nothing |
+| `roles/workflows.invoker` | the wake invoker account (`wake_service_account_email`) | `on-demand` with the daemon sidecar, IAP and bucket sensors | Start any Workflows workflow in the project (it runs as the workflow's own account). Workflows has no per-workflow IAM |
+| custom role `<name_prefix>_deploy_list_jobs` (`run.jobs.list`) | the deploy account | with `deploy_identity` | List every Cloud Run Job in the project. It changes nothing |
 
 **Two instances in one project.** Instance A's primary account can delete
 instance B's service, Jobs and worker pool, run B's run-worker Jobs with
@@ -948,6 +1074,11 @@ through generic maps:
   graph and shouldn't hold materialization credentials).
 - `enable_dbt_hmac_keys` + `hmac_env_names` — per-run-worker GCS HMAC keys for
   dbt-duckdb httpfs `gs://` writes.
+- `labels` — labels on every resource the module creates that takes them
+  (buckets, Cloud Run services, Jobs and the worker pool, Pub/Sub topics and
+  subscriptions, secrets), beside the module's own `managed-by` and
+  `component` labels, which win on a clash. Service accounts, custom roles,
+  IAM grants and Cloud Scheduler jobs take none.
 
 ## Workspace coupling rule
 
@@ -1016,12 +1147,9 @@ gcloud run jobs list --region "$REGION" --project "$PROJECT" --format='value(nam
 The output `cloud_run_jobs_by_image` lists the same Jobs by image input, for
 grants made per Job. If a workflow moves your images, read the next section:
 this repo ships one, and `images_from = "live"` keeps plans from rolling its
-work back (both unreleased).
+work back.
 
-## Deploy on merge (unreleased)
-
-Everything in this section (`images_from`, `deploy_identity`, the deploy
-workflow and its actions) is on `main` but not in a release tag yet.
+## Deploy on merge
 
 A consumer can deploy each merge without applying Terraform: a workflow in its
 own repository calls [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)
@@ -1270,11 +1398,13 @@ you applied, with the same inputs (the `terraform.tfvars` and the generated
 
 1. Stop new writes: let an `on-demand` instance scale to zero and pause the
    schedules' Cloud Scheduler jobs
-   (`gcloud scheduler jobs pause <job> --location=<region>`), so no tick, run
-   or wake writes to the buckets while you empty them.
-2. Copy out what you want to keep, then empty the logs and state buckets
+   (`gcloud scheduler jobs pause <job> --location="$REGION" --project="$PROJECT"`),
+   so no tick, run or wake writes to the buckets while you empty them.
+2. Copy out what you want to keep, then empty the logs and state buckets,
+   and a sensor bucket the root module created
    ([Empty the buckets](#empty-the-buckets-first)).
-3. `tofu destroy`.
+3. `tofu destroy`. Afterwards `tofu state list` prints nothing when every
+   resource is gone.
 4. Delete what the module never created
    ([What is left outside Terraform](#what-is-left-outside-terraform)).
 
@@ -1291,13 +1421,15 @@ destroying it, deletes that history for good. The logs bucket holds the
 compute logs. Copy out what you want to keep, then:
 
 ```sh
-gcloud storage rm --recursive --all-versions "gs://<name_prefix>-logs-<project>/**" "gs://<name_prefix>-state-<project>/**"
+gcloud storage rm --recursive --all-versions \
+  "gs://<name_prefix>-logs-$PROJECT/**" "gs://<name_prefix>-state-$PROJECT/**"
 tofu destroy
 ```
 
 (Those are the default names; `tofu output state_bucket_name` and the
 `logs_bucket_name` you passed say otherwise.) A sensor bucket you created in
-the same root module needs the same. If a destroy stops at a bucket, empty
+the same root module needs the same (the example's
+`tofu output sensor_bucket_names` lists them). If a destroy stops at a bucket, empty
 it and run `tofu destroy` again: what was already destroyed stays destroyed.
 A state bucket you passed by name (`create = false`) is not deleted: the
 destroy removes only the module's grants on it, and the state stays in it.
@@ -1322,7 +1454,7 @@ resources can be re-created under the same names straight away.
 The destroy does not touch what the module never created:
 
 - your images, and the Artifact Registry repository that holds them (it
-  bills for storage): `gcloud artifacts repositories delete <repository> --location=<region>`;
+  bills for storage): `gcloud artifacts repositories delete "$AR_REPO" --location="$REGION" --project="$PROJECT"`;
 - the bucket a sensor watches, unless you created it in this root module (the
   module only removes its notification);
 - the generated `*.auto.tfvars.json` files and your `terraform.tfvars`;
@@ -1346,7 +1478,7 @@ One change does show in an upgrade plan: the module-created logs bucket
 organization policy, the plan shows an **in-place update** of
 `google_storage_bucket.logs[0]`, not a replacement; objects are untouched.
 
-(Unreleased.) Behind IAP, a deployment with bucket sensors in `on-demand` sees each
+Upgrading from `v0.5` behind IAP, a deployment with bucket sensors in `on-demand` sees each
 sensor's push wake subscription (`google_pubsub_subscription.bucket_sensor_wake`)
 **destroyed** and the relay **created** (`google_workflows_workflow.bucket_sensor_relay[0]`,
 `google_eventarc_trigger.bucket_sensor_relay["<name>"]`, and two grants). There
