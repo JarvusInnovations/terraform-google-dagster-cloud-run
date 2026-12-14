@@ -170,8 +170,62 @@ docker build -f Containerfile --target webserver   -t "$REGISTRY/dagster-webserv
 docker build -f Containerfile --target daemon      -t "$REGISTRY/dagster-daemon:$TAG" .
 docker build -f Containerfile --target code-server -t "$REGISTRY/dagster-code-server:$TAG" \
   --build-arg DAGSTER_MODULE_NAME=my_pipeline.definitions .
+```
+
+**Check the images before you push them.** A Cloud Run revision that fails
+at start costs a slow failed apply; the same failure shows locally in
+seconds. These are the checks this repository's CI runs on the kit. Your
+Application Default Credentials only let the Google clients be built; with
+`STORAGE_EMULATOR_HOST` pointing at a closed port nothing reaches Cloud
+Storage:
+
+```sh
+check_env=(-v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro"
+  -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json -e STORAGE_EMULATOR_HOST=http://127.0.0.1:1
+  -e GCP_PROJECT_ID=$PROJECT -e GCP_REGION=$REGION -e DAGSTER_LOGS_BUCKET=check
+  -e DAGSTER_STATE_BUCKET=check -e DAGSTER_STATE_PREFIX=dagster -e CODE_SERVER_HOST_PIPELINE=localhost)
+
+# 1. Every target loads the instance (catches a class dagster.yaml names that the image cannot import).
+for image in webserver daemon code-server; do
+  docker run --rm "${check_env[@]}" "$REGISTRY/dagster-$image:$TAG" dagster instance info >/dev/null && echo "$image: ok"
+done
+
+# 2. Each target starts with the command the module gives it (catches a workspace.yaml it cannot find).
+docker run -d --name check-code-server "${check_env[@]}" "$REGISTRY/dagster-code-server:$TAG" \
+  dagster api grpc --host 0.0.0.0 --port 3030 --module-name my_pipeline.definitions
+docker run -d --name check-webserver --network container:check-code-server "${check_env[@]}" \
+  "$REGISTRY/dagster-webserver:$TAG" dagster-webserver --host 0.0.0.0 --port 3000
+docker run -d --name check-daemon --network container:check-code-server "${check_env[@]}" \
+  "$REGISTRY/dagster-daemon:$TAG" dagster-daemon run
+sleep 30
+docker exec check-code-server dagster api grpc-health-check --port 3030
+docker exec check-webserver python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:3000/server_info').read())"
+docker ps --filter name=check-daemon --format '{{.Names}} {{.Status}}'   # still Up
+docker logs check-daemon 2>&1 | tail -20
+docker rm -f check-code-server check-webserver check-daemon
+```
+
+The bucket sensor's tick logs an error here (no Pub/Sub subscription is
+set outside Cloud Run); that is expected. Then push:
+
+```sh
 for image in webserver daemon code-server; do docker push "$REGISTRY/dagster-$image:$TAG"; done
 ```
+
+`gcloud auth configure-docker` makes Docker ask `gcloud` for credentials, so
+a push fails with "error getting credentials" when `gcloud` has no valid user
+login. Log Docker in with an access token instead (any identity that may
+write to the repository; this one is from your Application Default
+Credentials):
+
+```sh
+gcloud auth application-default print-access-token \
+  | docker login -u oauth2accesstoken --password-stdin "https://$REGION-docker.pkg.dev"
+```
+
+If `configure-docker` already added a `credHelpers` entry for that host to
+`~/.docker/config.json`, Docker keeps using the helper; remove the entry, or
+run the login and push with a separate `DOCKER_CONFIG` directory.
 
 ### 6. Export the schedule and the sensor
 
@@ -226,11 +280,27 @@ The service's name is your `name_prefix` (`dagster` by default). Without a
 
 - Run the same command in [Cloud Shell](https://shell.cloud.google.com),
   which is already logged in as you, and open port 8080 with its Web Preview.
-- Or check the deployment from anywhere with an ID token of any identity that
-  holds `roles/run.invoker` on the service, such as a service account:
-  `curl -H "Authorization: Bearer <ID token>" "$(tofu output -raw webserver_url)/server_info"`
-  answers with the Dagster version once the instance is up (the first request
-  wakes it, so allow a cold start).
+- Or talk to the service directly, without the proxy, with an **ID token**
+  (not an access token) of any identity that holds `roles/run.invoker` on the
+  service (`run.routes.invoke`; Owner has it), sent as
+  `Authorization: Bearer <ID token>` with the service URL as its audience.
+  `/server_info` answers with the Dagster version once the instance is up (the
+  first request wakes it, so allow a cold start), and `/graphql` is Dagster's
+  GraphQL API, which is what the UI uses:
+
+  ```sh
+  URL=$(tofu output -raw webserver_url)
+  TOKEN=$(gcloud auth print-identity-token)   # a user login; for a service account add
+                                              # --impersonate-service-account=<email> --audiences="$URL"
+  curl -H "Authorization: Bearer $TOKEN" "$URL/server_info"
+  curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$URL/graphql" \
+    -d '{"query":"{ workspaceOrError { ... on Workspace { locationEntries { name loadStatus } } } }"}'
+  ```
+
+  On Google Cloud compute (a VM, Cloud Run, Cloud Build) the metadata server
+  issues the ID token for the attached service account:
+  `curl -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$URL"`.
+  With a `path_prefix`, put it before `/server_info` and `/graphql`.
 - Or set `iap_allowed_domain` (and `project_number`) and sign in with a
   Google account in the browser; see [Ingress postures](#ingress-postures).
 
@@ -826,6 +896,33 @@ The module addresses each code server through an env var named
 `CODE_SERVER_HOST_<UPPERCASED_LOCATION_KEY>`, and the gRPC port is fixed at
 3030. The `workspace.yaml` baked into your images must use the same key
 (`host: ${CODE_SERVER_HOST_<KEY>}`, `port: 3030`) — templates land in `kit/`.
+
+## Environment variables the module sets
+
+Your `dagster.yaml` reads these with Dagster's `env:` indirection. Dagster
+fails to load the instance when a variable it reads is unset, so read only
+those your configuration always gets.
+
+| Variable | Set on | When | Value |
+| --- | --- | --- | --- |
+| `GCP_PROJECT_ID` | every Dagster container, the run-worker Jobs, the tick Jobs | always | `project_id` |
+| `GCP_REGION` | the same | always | `region` |
+| `DAGSTER_HOME` | the same | always | `/opt/dagster/dagster_home` (where the kit puts `dagster.yaml`) |
+| `DAGSTER_LOGS_BUCKET` | the same | always | `logs_bucket_name`, or the bucket the module creates |
+| `DAGSTER_STATE_BUCKET` | the same | with `state_bucket` | the state bucket's name |
+| `DAGSTER_STATE_PREFIX` | the same | only when `state_bucket.prefix` is set | `state_bucket.prefix`. **Absent otherwise**: a `dagster.yaml` that reads it with `env:` then fails to load, so set a `prefix` or do not read it |
+| `DAGSTER_POSTGRES_URL` | the same | with Cloud SQL | a Secret Manager reference to the Postgres URL |
+| your `extra_env` | the same | when given | as given (it may not override any variable above) |
+| `CODE_SERVER_HOST_<KEY>` | the webserver and the daemon | always, one per code location | the code server's host (`localhost` in `consolidated` and `on-demand`) |
+| `DAGSTER_CURRENT_IMAGE` | each code server, run-worker Job and tick Job | always | that location's code-server image |
+| `DAGSTER_BUCKET_SENSOR_SUBSCRIPTION_<NAME>` | the code server of the sensor's location | per bucket sensor | the sensor's pull subscription |
+| `run_worker_secret_env`, and the `hmac_env_names` pair | run-worker and tick Jobs | when given / with `enable_dbt_hmac_keys` | Secret Manager references |
+| `DAGSTER_SCHEDULE_TICK_WAKE_URL`, `DAGSTER_SCHEDULE_TICK_WAKE_AUTH` | tick Jobs | `on-demand` with the daemon sidecar | the webserver's `/server_info` URL and `id_token` or `access_token` (behind IAP) |
+| `DAGSTER_SCHEDULE_TICK_NO_DAEMON` | tick Jobs | `on-demand` with `ondemand_daemon = "none"` | `1` |
+| `DAGSTER_WAKE_URL` | the wake Job `<name_prefix>-wake` (its only variable) | behind IAP with `wake_schedules` | the webserver's `/server_info` URL |
+
+"Every Dagster container" is the webserver, daemon and code server(s), in
+whichever services the mode puts them.
 
 ## Images move with your deploys — don't apply with stale pins
 
