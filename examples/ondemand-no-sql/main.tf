@@ -1,7 +1,8 @@
 # Scale-to-zero Dagster with no SQL database — the "nothing at rest" rung.
 # Same single-instance topology as consolidated-starter in on-demand mode, but
-# run storage is a storage backend that keeps Dagster state in object storage
-# (your images' dagster.yaml configures it), so there is no Cloud SQL instance,
+# run storage is dagster-gcs-storage, a storage backend that keeps Dagster state
+# in object storage (your images' dagster.yaml, from
+# kit/dagster-bucket-state.yaml.tmpl, configures it), so there is no Cloud SQL instance,
 # no proxy sidecar and no Postgres secret. At idle the deployment costs only
 # the objects it stores.
 #
@@ -47,7 +48,8 @@ module "dagster" {
 
   # A private bucket for run storage: uniform access, public access
   # prevention, no lifecycle delete rule. Pass { name = "..." } instead to
-  # use a bucket you already have.
+  # use a bucket you already have. The kit's bucket-state dagster.yaml reads
+  # the prefix (DAGSTER_STATE_PREFIX); drop its prefix lines if you drop it.
   state_bucket = {
     create = true
     prefix = "dagster"

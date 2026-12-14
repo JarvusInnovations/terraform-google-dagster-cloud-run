@@ -2,8 +2,9 @@
 
 `on-demand` topology with **no SQL database**: webserver, daemon and a single
 code server share one Cloud Run Service that scales to zero, and Dagster's run,
-event-log and schedule storage is a backend that keeps its state in a GCS
-bucket. With no Cloud SQL instance, the deployment costs nothing at rest
+event-log and schedule storage is
+[`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/), an
+experimental backend on PyPI that keeps its state in a GCS bucket. With no Cloud SQL instance, the deployment costs nothing at rest
 beyond the objects it stores. See the root README's
 ["Running without Cloud SQL"](../../README.md#running-without-cloud-sql).
 
@@ -13,13 +14,13 @@ which is the walk-through for this directory from an empty project to a run
 launched by a file landing in a bucket. This page explains what is in the
 directory.
 
-> **The bucket-state backend package is not published yet.** The storage
-> backend this example needs is a separate Python package that is not public
-> yet, so the example cannot yet be reproduced from this repository alone:
-> the plan and apply succeed, but without the backend Dagster falls back to
-> SQLite on each container's own disk and the schedule and sensor do not
-> work. When the backend package is published, the kit will install it and
-> ship a `dagster.yaml` template for it, and this page will name it.
+Everything it needs is public: this repository, PyPI and the container
+images the kit's Containerfile builds on. It is tested with
+`dagster-gcs-storage` 0.1.0 and Dagster 1.13.31 to 1.13.33; see the root
+README's ["Running without Cloud SQL"](../../README.md#running-without-cloud-sql)
+for what that backend does not support (its
+[status and limits](https://github.com/JarvusInnovations/dagster-gcs-storage#status-and-limits))
+and the bucket permissions it needs, which are what the module grants.
 
 ## How this differs from consolidated-starter
 
@@ -39,15 +40,18 @@ directory.
 ## What your images must provide
 
 The module only supplies infrastructure; the images carry the storage
-backend:
+backend (the quick start's steps 3 and 4 do both):
 
-1. Install the storage backend's Python package in the webserver, daemon and
-   code-server images (the run worker uses the code-server image).
-2. Replace the `storage:` block of [`kit/dagster.yaml.tmpl`](../../kit/dagster.yaml.tmpl)
-   with the backend's configuration, reading the bucket and prefix from
-   `DAGSTER_STATE_BUCKET` / `DAGSTER_STATE_PREFIX` through Dagster's `env:`
-   indirection. Keep the `CloudRunRunLauncher` and `GCSComputeLogManager`
-   blocks as they are.
+1. Depend on the backend in your project, so `uv.lock` pins it and the kit's
+   Containerfile installs it in the webserver, daemon and code-server images
+   (the run worker uses the code-server image):
+   `uv add "dagster-gcs-storage==0.1.0" dagster dagster-webserver dagster-gcp dagster-contrib-gcp google-cloud-pubsub google-cloud-scheduler`.
+2. Use [`kit/dagster-bucket-state.yaml.tmpl`](../../kit/dagster-bucket-state.yaml.tmpl)
+   as your `dagster.yaml`. Its `storage:` block reads the bucket and prefix
+   from `DAGSTER_STATE_BUCKET` / `DAGSTER_STATE_PREFIX`, which `main.tf`'s
+   `state_bucket` (with `prefix = "dagster"`) makes the module set. Turn on
+   its `scheduler:` switch; keep the `CloudRunRunLauncher` and
+   `GCSComputeLogManager` blocks as they are.
 3. With `ondemand_daemon = "none"`, also remove the `run_coordinator:` block
    (or set Dagster's default run coordinator) so the webserver launches runs
    directly; the queued coordinator needs the daemon.
