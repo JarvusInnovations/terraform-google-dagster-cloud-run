@@ -35,6 +35,16 @@ COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
+# Put the build context root on every process's import path. The kit's
+# cloud_scheduler.py and bucket_sensor.py sit there beside your package, and
+# dagster.yaml can name a class in one of them (`scheduler: module:
+# cloud_scheduler`). Console scripts such as `dagster-webserver`,
+# `dagster-daemon` and the run worker's `dagster api execute_run` do not add
+# the working directory to the path the way `python -m` does, so without this
+# they fail at start with "Couldn't import module cloud_scheduler". It also
+# makes your own package importable when pyproject.toml does not install it.
+ENV PYTHONPATH=/opt/dagster
+
 # Dagster instance/workspace config: your filled-in copies of
 # kit/dagster.yaml.tmpl and kit/workspace.yaml.tmpl, with the location-key
 # placeholders replaced for your real code location(s). Runtime values

@@ -74,6 +74,54 @@ jobs:
             exit 1
           fi
 
+  kit-image:
+    name: Kit image check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Builds the kit's three Containerfile targets from a consumer-shaped context
+      # (the example's package, the kit's two modules at the root, the kit's
+      # templates with the scheduler switch on) and loads the Dagster instance in
+      # each, as the webserver, daemon and run worker do at start. The storage block
+      # is dropped (Dagster's default storage) since Postgres needs a database; the
+      # fake credentials only let the run launcher build its client, nothing calls
+      # Google.
+      - name: Assemble a build context with the scheduler switch on
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/kit-image" && mkdir -p "$ctx/deploy"
+          cp kit/tests/image/pyproject.toml kit/tests/image/uv.lock "$ctx/"
+          cp -r examples/ondemand-no-sql/my_pipeline "$ctx/"
+          cp kit/Containerfile kit/cloud_scheduler.py kit/bucket_sensor.py "$ctx/"
+          cp kit/workspace.yaml.tmpl "$ctx/deploy/workspace.yaml"
+          sed -e 's/^# scheduler:/scheduler:/' -e '/^scheduler:/,/^$/s/^#   /  /' \
+            kit/dagster.yaml.tmpl \
+            | awk '/^storage:/{skip=1; next} skip && /^  /{next} {skip=0; print}' \
+            > "$ctx/deploy/dagster.yaml"
+          grep -q '^  module: cloud_scheduler$' "$ctx/deploy/dagster.yaml" || {
+            echo "::error::Could not switch the scheduler block on in kit/dagster.yaml.tmpl"; exit 1; }
+          printf '.venv/\n' > "$ctx/.dockerignore"
+          printf '{"type":"authorized_user","client_id":"ci","client_secret":"ci","refresh_token":"ci"}' \
+            > "$RUNNER_TEMP/fake-adc.json"
+
+      - name: Build each target and load the instance in it
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/kit-image"
+          for target in webserver daemon code-server; do
+            echo "=== $target"
+            docker build -q -f "$ctx/Containerfile" --target "$target" -t "kit-$target" "$ctx"
+            docker run --rm \
+              -v "$RUNNER_TEMP/fake-adc.json:/adc.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
+              -e GCP_PROJECT_ID=ci -e GCP_REGION=us-central1 -e DAGSTER_LOGS_BUCKET=ci \
+              "kit-$target" dagster instance info
+          done
+          # The code server and run worker import the definitions, which import the
+          # kit's bucket_sensor; from outside /opt/dagster only the image's path finds it.
+          docker run --rm -w / kit-code-server \
+            python -c "import bucket_sensor, cloud_scheduler, my_pipeline.definitions"
+
   deploy-script:
     name: Deploy script tests
     runs-on: ubuntu-latest
