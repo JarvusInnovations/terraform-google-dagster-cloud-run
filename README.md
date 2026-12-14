@@ -46,21 +46,18 @@ Scheduler and one bucket sensor. The files come from
 [`examples/ondemand-no-sql/`](examples/ondemand-no-sql/); this section is the
 whole walk-through.
 
-> **Not yet reproducible from this repository alone.** With no SQL database,
-> Dagster keeps its run, event-log and schedule state in the state bucket
-> through a Dagster storage backend, a separate Python package. **That
-> backend package is not published yet**, so step 4's `storage:` block
-> cannot be filled in from public sources today. Everything else here works
-> as written. Without a backend, Dagster falls back to SQLite on each
-> container's own disk: plan and apply succeed, but the service, the tick Job
-> and each run worker each see a private, empty instance, so schedules and
-> sensors do not work. When the backend package is published, the kit will
-> install it and ship a `dagster.yaml` template for it, and this section will
-> name it and the versions each release is tested with. Until then, to try
-> the module end to end, use Cloud SQL:
-> [`examples/consolidated-starter`](examples/consolidated-starter/) with
-> `-var deployment_mode=on-demand` also scales to zero (the Cloud SQL
-> instance still costs money at rest).
+With no SQL database, Dagster keeps its run, event-log and schedule state in
+the state bucket through
+[`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/), a
+separate, public and **experimental** storage backend. It suits low-volume
+pipelines; read its
+[status and limits](https://github.com/JarvusInnovations/dagster-gcs-storage#status-and-limits)
+before you rely on it, and see [Running without Cloud SQL](#running-without-cloud-sql)
+for the versions this module is tested with. For a database-backed
+deployment that also scales to zero, use
+[`examples/consolidated-starter`](examples/consolidated-starter/) with
+`-var deployment_mode=on-demand` (the Cloud SQL instance still costs money
+at rest).
 
 ### 1. Prerequisites
 
@@ -113,27 +110,31 @@ sensors); `iamcredentials` and `sts` (only with `deploy_identity`).
 ```sh
 REPO=<a clone of this repository, checked out at the tag you pin>
 uv init --bare --python 3.12 my-pipeline && cd my-pipeline   # or your own project
-uv add dagster dagster-webserver dagster-gcp dagster-contrib-gcp \
-  google-cloud-pubsub google-cloud-scheduler
+uv add "dagster-gcs-storage==0.1.0" dagster dagster-webserver dagster-gcp \
+  dagster-contrib-gcp google-cloud-pubsub google-cloud-scheduler
 
 cp -r "$REPO/examples/ondemand-no-sql/my_pipeline" .   # or your own package
 cp "$REPO/kit/Containerfile" "$REPO/kit/cloud_scheduler.py" "$REPO/kit/bucket_sensor.py" .
 mkdir -p deploy tf
-cp "$REPO/kit/dagster.yaml.tmpl" deploy/dagster.yaml
+cp "$REPO/kit/dagster-bucket-state.yaml.tmpl" deploy/dagster.yaml
 cp "$REPO/kit/workspace.yaml.tmpl" deploy/workspace.yaml
 cp "$REPO/examples/ondemand-no-sql/"{main.tf,variables.tf,terraform.tfvars.example} tf/
 printf '.venv/\n.git/\ntf/\n' > .dockerignore
 ```
 
-Each package is needed: `dagster` and `dagster-webserver` run the instance;
-`dagster-gcp` provides the compute-log manager the kit's `dagster.yaml`
-names; **`dagster-contrib-gcp` is required even though your code never
-imports it**, because the kit's `dagster.yaml` names its
+Each package is needed: `dagster-gcs-storage` keeps Dagster's state in the
+state bucket (the kit's bucket-state `dagster.yaml` names it), and it
+limits Dagster to the releases it supports (1.13.31 to 1.13.33 for 0.1.0),
+so `uv` picks a Dagster in that range; `dagster` and `dagster-webserver` run
+the instance; `dagster-gcp` provides the compute-log manager the kit's
+`dagster.yaml` names; **`dagster-contrib-gcp` is required even though your
+code never imports it**, because the kit's `dagster.yaml` names its
 `CloudRunRunLauncher`, and every process that loads the instance fails
 without it; `google-cloud-pubsub` is for `bucket_sensor.py` and
-`google-cloud-scheduler` for `cloud_scheduler.py`. The storage backend's
-package will join this line once it is published. `--python 3.12` matches the
-kit's base image; a project that requires a newer Python fails the image
+`google-cloud-scheduler` for `cloud_scheduler.py`. The backend is pinned to
+the version this README was tested with; `uv.lock` then pins it in your
+images too. `--python 3.12` matches the kit's base image (and the backend's
+supported Python); a project that requires a newer Python fails the image
 build's `uv sync`.
 
 Then:
@@ -145,10 +146,12 @@ Then:
 
 ### 4. Edit `deploy/dagster.yaml`
 
-1. **Storage.** Replace the `storage:` block (Postgres) with the backend's
-   configuration, reading `DAGSTER_STATE_BUCKET` and `DAGSTER_STATE_PREFIX`
-   through Dagster's `env:` indirection. This is the step that waits on the
-   unpublished backend package (above).
+1. **Storage: nothing to edit.** The `storage:` block names
+   `dagster-gcs-storage` and reads the bucket and prefix from
+   `DAGSTER_STATE_BUCKET` and `DAGSTER_STATE_PREFIX`, which the module sets
+   from `state_bucket` (the example sets `prefix = "dagster"`; without a
+   prefix, delete the template's two `prefix` lines, see the template's
+   comment).
 2. **The scheduler switch.** Uncomment the `scheduler:` block, so the tick
    Job fires schedules and Dagster expects no scheduler daemon.
 3. **If `name_prefix` is not `dagster`**, change two lines to match it:
@@ -174,24 +177,34 @@ docker build -f Containerfile --target code-server -t "$REGISTRY/dagster-code-se
 
 **Check the images before you push them.** A Cloud Run revision that fails
 at start costs a slow failed apply; the same failure shows locally in
-seconds. These are the checks this repository's CI runs on the kit. Your
-Application Default Credentials only let the Google clients be built; with
-`STORAGE_EMULATOR_HOST` pointing at a closed port nothing reaches Cloud
-Storage:
+seconds. These are the checks this repository's CI runs on the kit. The
+state bucket is a local storage emulator,
+[fake-gcs-server](https://github.com/fsouza/fake-gcs-server) (the one
+`dagster-gcs-storage`'s own tests use), because the code server reads its
+storage at start and gives up after two minutes without it. Your
+Application Default Credentials only let the other Google clients be built;
+nothing reaches Google Cloud:
 
 ```sh
+docker network create dagster-check
+docker run -d --name check-gcs --network dagster-check -p 127.0.0.1:4443:4443 \
+  fsouza/fake-gcs-server:1.56.1 -scheme http -backend memory -port 4443 -public-host check-gcs:4443
+sleep 3
+curl -X POST -H 'Content-Type: application/json' "http://127.0.0.1:4443/storage/v1/b?project=check" -d '{"name":"check"}'
+
 check_env=(-v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro"
-  -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json -e STORAGE_EMULATOR_HOST=http://127.0.0.1:1
+  -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json -e STORAGE_EMULATOR_HOST=http://check-gcs:4443
   -e GCP_PROJECT_ID=$PROJECT -e GCP_REGION=$REGION -e DAGSTER_LOGS_BUCKET=check
   -e DAGSTER_STATE_BUCKET=check -e DAGSTER_STATE_PREFIX=dagster -e CODE_SERVER_HOST_PIPELINE=localhost)
 
 # 1. Every target loads the instance (catches a class dagster.yaml names that the image cannot import).
 for image in webserver daemon code-server; do
-  docker run --rm "${check_env[@]}" "$REGISTRY/dagster-$image:$TAG" dagster instance info >/dev/null && echo "$image: ok"
+  docker run --rm --network dagster-check "${check_env[@]}" "$REGISTRY/dagster-$image:$TAG" \
+    dagster instance info >/dev/null && echo "$image: ok"
 done
 
 # 2. Each target starts with the command the module gives it (catches a workspace.yaml it cannot find).
-docker run -d --name check-code-server "${check_env[@]}" "$REGISTRY/dagster-code-server:$TAG" \
+docker run -d --name check-code-server --network dagster-check "${check_env[@]}" "$REGISTRY/dagster-code-server:$TAG" \
   dagster api grpc --host 0.0.0.0 --port 3030 --module-name my_pipeline.definitions
 docker run -d --name check-webserver --network container:check-code-server "${check_env[@]}" \
   "$REGISTRY/dagster-webserver:$TAG" dagster-webserver --host 0.0.0.0 --port 3000
@@ -202,7 +215,8 @@ docker exec check-code-server dagster api grpc-health-check --port 3030
 docker exec check-webserver python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:3000/server_info').read())"
 docker ps --filter name=check-daemon --format '{{.Names}} {{.Status}}'   # still Up
 docker logs check-daemon 2>&1 | tail -20
-docker rm -f check-code-server check-webserver check-daemon
+curl -s "http://127.0.0.1:4443/storage/v1/b/check/o?prefix=dagster/" | grep -o '"name":"[^"]*"'   # Dagster's state, in the bucket
+docker rm -f check-code-server check-webserver check-daemon check-gcs && docker network rm dagster-check
 ```
 
 The bucket sensor's tick logs an error here (no Pub/Sub subscription is
@@ -419,22 +433,52 @@ proxy sidecar is not created, so the default sizing totals 1 vCPU / 2Gi.
 
 ## Running without Cloud SQL
 
-> **The bucket-state backend package is not published yet.** This mode needs
-> a Dagster storage backend that keeps run, event-log and schedule state in
-> object storage. The one it was built and run with is a separate package
-> that is not public yet, so this mode cannot be reproduced from this
-> repository alone today. The module side below is complete and released.
-> When the backend package is published, the kit will install it and ship a
-> `dagster.yaml` template for it, and this section will name it and the
-> versions each release is tested with. Any other backend that meets the
-> contract below works the same way.
-
 Leave `cloud_sql_connection_name` unset (it defaults to `null`) to run Dagster
 on a storage backend that needs no SQL database, for example one that keeps
 its run, event-log and schedule state in object storage. Paired with
 `deployment_mode = "on-demand"`, the whole instance then costs nothing at rest
 beyond the objects it stores. Start from
-[`examples/ondemand-no-sql`](examples/ondemand-no-sql/).
+[`examples/ondemand-no-sql`](examples/ondemand-no-sql/) and the
+[quick start](#start-here-scale-to-zero-no-sql-database).
+
+**The backend.** The kit supports
+[`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/)
+([source](https://github.com/JarvusInnovations/dagster-gcs-storage),
+Apache-2.0), which keeps all of that state in the
+[state bucket](#state-bucket), and ships a `dagster.yaml` template for it,
+[`kit/dagster-bucket-state.yaml.tmpl`](kit/dagster-bucket-state.yaml.tmpl).
+The module does not depend on it: any backend that keeps its state in the
+state bucket works the same way.
+
+- **Tested versions.** This README and the kit are tested with
+  `dagster-gcs-storage` 0.1.0 and Dagster 1.13.31 to 1.13.33 (dagster-gcp
+  0.29.31 to 0.29.33), the range that release admits: the package uses
+  Dagster's private storage internals, so it allows only releases it has
+  tested, and a project that needs a Dagster outside that range cannot install
+  it. This repository's CI builds the kit's images with 0.1.0 from PyPI and
+  starts them against a storage emulator, and runs the kit's own tests on
+  each Dagster release in the range.
+- **Status.** The package is **experimental**: use it where losing or
+  rebuilding Dagster's run history would be an inconvenience, not an outage.
+  It does not support concurrency pools, dynamic partitions, or high run
+  volumes (hundreds or a few thousand runs are fine), and a hard kill can
+  lose a couple of seconds of log events. Its README's
+  [Status and limits](https://github.com/JarvusInnovations/dagster-gcs-storage#status-and-limits)
+  is the full statement; read it before you rely on it.
+- **Permissions.** The package needs object read, list, create and delete
+  on the bucket (it overwrites objects, which on Cloud Storage also needs
+  delete) and no bucket-level permission, and names
+  `roles/storage.objectUser` on the bucket as the role that covers it. That
+  is exactly what the module grants on the state bucket to the primary
+  service account (webserver, daemon, code server) and to every run-worker
+  service account (run workers and tick Jobs), so nothing more is needed. A
+  retention policy or object holds on the bucket would block its overwrites
+  and deletes; the bucket the module creates has neither.
+- **Compaction.** Each finished run leaves many small objects until it is
+  compacted, and every read that lists them pays for them. The package's
+  README, "Compaction", describes a one-pass command to run on a schedule
+  and an opt-in setting; the kit's template leaves compaction off, as the
+  package does by default.
 
 Cloud SQL is wired when `cloud_sql_connection_name` is set. `count` and
 `for_each` need that decision at plan time, so when the connection name comes
@@ -473,12 +517,16 @@ objects after 30 days. `state_bucket` also works alongside Cloud SQL.
 The module supplies infrastructure only; your images choose the storage:
 
 - The storage backend's package installed in the webserver, daemon and
-  code-server images (run workers use the code-server image).
+  code-server images (run workers use the code-server image): with the kit,
+  `uv add "dagster-gcs-storage==0.1.0"` in your project, so your `uv.lock`
+  pins it and the kit's Containerfile installs it.
 - A `dagster.yaml` whose `storage:` block configures that backend, reading
   `DAGSTER_STATE_BUCKET` / `DAGSTER_STATE_PREFIX` with Dagster's `env:`
-  indirection, in place of the `postgres:` block in
-  [`kit/dagster.yaml.tmpl`](kit/dagster.yaml.tmpl). The run launcher and
-  compute-log blocks stay as they are.
+  indirection: copy
+  [`kit/dagster-bucket-state.yaml.tmpl`](kit/dagster-bucket-state.yaml.tmpl),
+  which does so. It reads `DAGSTER_STATE_PREFIX`, which the module sets only
+  when `state_bucket.prefix` is set: with no prefix, delete its two `prefix`
+  lines.
 - With `ondemand_daemon = "none"` (below), the default run coordinator: drop
   the kit's `QueuedRunCoordinator` block.
 
@@ -553,7 +601,8 @@ cron's job, removing it destroys them. Macros such as `@daily` are written out
 as five fields; a cron Cloud Scheduler cannot run fails the export.
 
 **Turn on the switch in `dagster.yaml`**: uncomment the `scheduler:` block of
-[`kit/dagster.yaml.tmpl`](kit/dagster.yaml.tmpl) (the kit's
+[`kit/dagster.yaml.tmpl`](kit/dagster.yaml.tmpl) or
+[`kit/dagster-bucket-state.yaml.tmpl`](kit/dagster-bucket-state.yaml.tmpl) (the kit's
 `CloudSchedulerScheduler`, with your `name_prefix`). Dagster then expects no
 scheduler daemon. Without it the tick refuses to run, because the daemon would
 fire every tick a second time.
@@ -912,7 +961,7 @@ those your configuration always gets.
 | `DAGSTER_HOME` | the same | always | `/opt/dagster/dagster_home` (where the kit puts `dagster.yaml`) |
 | `DAGSTER_LOGS_BUCKET` | the same | always | `logs_bucket_name`, or the bucket the module creates |
 | `DAGSTER_STATE_BUCKET` | the same | with `state_bucket` | the state bucket's name |
-| `DAGSTER_STATE_PREFIX` | the same | only when `state_bucket.prefix` is set | `state_bucket.prefix`. **Absent otherwise**: a `dagster.yaml` that reads it with `env:` then fails to load, so set a `prefix` or do not read it |
+| `DAGSTER_STATE_PREFIX` | the same | only when `state_bucket.prefix` is set | `state_bucket.prefix`. **Absent otherwise**: a `dagster.yaml` that reads it with `env:` then fails to load, so set a `prefix` or do not read it (the kit's bucket-state template reads it) |
 | `DAGSTER_POSTGRES_URL` | the same | with Cloud SQL | a Secret Manager reference to the Postgres URL |
 | your `extra_env` | the same | when given | as given (it may not override any variable above) |
 | `CODE_SERVER_HOST_<KEY>` | the webserver and the daemon | always, one per code location | the code server's host (`localhost` in `consolidated` and `on-demand`) |
