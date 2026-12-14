@@ -100,11 +100,37 @@ and publishing the storage backend
 
 ## Notes
 
-- The walk-through's STUCK entries left alone: publishing to the OpenTofu
-  registry (a maintainer action; the README documents the Git form), and
-  publishing the backend with its `storage:` block and template
-  ([`storage-package-release`](storage-package-release.md), which now notes
-  the Dagster version clash and the vendored-wheel install).
+- The walk-through's STUCK entry left alone: publishing to the OpenTofu
+  registry (a maintainer action; the README documents the Git form).
+- The backend was published while this PR was open (`dagster-gcs-storage`
+  0.1.0 on PyPI), so [`storage-package-release`](storage-package-release.md)
+  was done on this same branch and PR: one PR carries the whole newcomer
+  path. That resolves the walk-through's backend entries (the backend, its
+  `storage:` block, the Dagster version clash, the vendored wheel), and the
+  "not published yet" notes this branch had added to the README and the
+  example are gone.
+- The walk-through's phase 2 and 3 entries, as handled here:
+  - Image check before push: with bucket state the code server reads its
+    storage at start and gives up after 120 s against the closed-port
+    emulator the README first suggested, so the snippet now starts
+    fake-gcs-server and creates the bucket; run as written against images
+    built from the fixture, it passed.
+  - Checking Dagster from a script: already covered by the quick start's
+    "Open the UI" (an ID token to `/server_info` and `/graphql`, with the
+    warning that each request wakes the instance and restarts its idle
+    window); nothing added.
+  - A forced Cloud Scheduler run: "Schedules on Cloud Scheduler" says it
+    fires the latest past cron time not yet fired, so a second forced run
+    before the next cron time launches nothing; step 9 points there.
+  - The tick's alembic INFO lines did come from the kit: the tick configures
+    the root logger at INFO. It now sets the `alembic` logger to WARNING;
+    the CLI tick test asserts no `INFO alembic` line (it failed before), and
+    CI's bucket-state image check asserts the same of the real tick.
+  - Teardown: "Tearing it down" gives the order (stop writes, copy out and
+    empty the buckets, destroy, delete what the module never created) and
+    says that emptying or destroying the state bucket deletes Dagster's run
+    history. No `force_destroy` input in this PR (a follow-up in
+    `storage-package-release`).
 - OpenTofu can also fetch from the Terraform Registry with the explicit host
   (`registry.terraform.io/JarvusInnovations/dagster-cloud-run/google`); the
   README does not suggest it, because that registry's terms address use with
@@ -115,9 +141,8 @@ and publishing the storage backend
 - Tracked as: [`narrow-run-developer`](narrow-run-developer.md) (planned) —
   replace the primary account's project-wide `roles/run.developer` with
   grants on the instance's own Jobs, if the run launcher allows.
-- Tracked as: module follow-up, not yet planned — always set
-  `DAGSTER_STATE_PREFIX` when `state_bucket` is set (empty when no prefix is
-  given), so a `dagster.yaml` can read it unconditionally. Changing it adds an
-  env var to every container and Job, so it rolls revisions; the README
-  documents the current behaviour meanwhile.
+- Not needed: always setting `DAGSTER_STATE_PREFIX` when `state_bucket` is
+  set. The backend's `prefix` is optional, so the kit's bucket-state
+  template reads the variable and says to delete its `prefix` lines without
+  a prefix; the module is unchanged and no revisions roll.
 - Tracked as: maintainer decision — list the module on the OpenTofu registry.
