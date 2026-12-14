@@ -114,7 +114,7 @@ resource "google_cloud_run_v2_job" "schedule_tick" {
 
       containers {
         name  = "tick"
-        image = var.code_locations[each.key].image
+        image = local.code_location_images[each.key]
 
         # Cloud Scheduler adds --code-location <key> --schedule <name> as
         # argument overrides; run without them, the tick fails on purpose.
@@ -170,7 +170,7 @@ resource "google_cloud_run_v2_job" "schedule_tick" {
 
         env {
           name  = "DAGSTER_CURRENT_IMAGE"
-          value = var.code_locations[each.key].image
+          value = local.code_location_images[each.key]
         }
 
         resources {
@@ -188,6 +188,14 @@ resource "google_cloud_run_v2_job" "schedule_tick" {
     google_secret_manager_secret_iam_member.run_worker_hmac_key_id,
     google_secret_manager_secret_iam_member.run_worker_hmac_secret,
   ]
+
+  # images_from = "live": a Job read live must run what its service runs (images.tf).
+  lifecycle {
+    precondition {
+      condition     = local.live_job_agrees[local.tick_job_names[each.key]]
+      error_message = "images_from = \"live\": a deploy stopped halfway. Job ${local.tick_job_names[each.key]} runs ${coalesce(lookup(local.live_jobs, local.tick_job_names[each.key], null), "nothing")} but ${local.code_server_holder[each.key]} runs ${coalesce(local.code_location_images[each.key], "nothing")}. Run the deploy workflow again (or for the last good commit, to roll back), or give code_locations[\"${each.key}\"].image to pin it."
+    }
+  }
 }
 
 # With Dagster's default (non-queued) run coordinator the tick launches the run

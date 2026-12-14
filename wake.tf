@@ -120,7 +120,7 @@ resource "google_cloud_run_v2_job" "wake" {
 
       containers {
         name    = "wake"
-        image   = var.webserver_image
+        image   = local.webserver_image
         command = ["python3", "-c", local.wake_job_script]
 
         env {
@@ -139,6 +139,14 @@ resource "google_cloud_run_v2_job" "wake" {
   }
 
   depends_on = [google_iap_web_cloud_run_service_iam_member.wake_iap]
+
+  # images_from = "live": a Job read live must run what its service runs (images.tf).
+  lifecycle {
+    precondition {
+      condition     = local.live_job_agrees[local.wake_job_name]
+      error_message = "images_from = \"live\": a deploy stopped halfway. Job ${local.wake_job_name} runs ${coalesce(lookup(local.live_jobs, local.wake_job_name, null), "nothing")} but ${local.webserver_holder} runs ${coalesce(local.webserver_image, "nothing")}. Run the deploy workflow again (or for the last good commit, to roll back), or give webserver_image to pin it."
+    }
+  }
 }
 
 # Cloud Scheduler runs the wake Job as the invoker account: roles/run.invoker

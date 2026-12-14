@@ -134,7 +134,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
     # --- Code server (gRPC; starts after the proxy, before webserver/daemon) ---
     containers {
       name       = "code-server"
-      image      = local.consolidated_location.image
+      image      = local.code_location_images[local.consolidated_location_key]
       depends_on = local.uses_cloud_sql ? ["cloudsql-proxy"] : null
 
       command = [
@@ -186,7 +186,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
       # Current image so Dagster tags runs / run workers with the right image
       env {
         name  = "DAGSTER_CURRENT_IMAGE"
-        value = local.consolidated_location.image
+        value = local.code_location_images[local.consolidated_location_key]
       }
 
       resources {
@@ -219,7 +219,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
     # --- Webserver (ingress container, HTTP 3000) ---
     containers {
       name       = "webserver"
-      image      = var.webserver_image
+      image      = local.webserver_image
       depends_on = local.uses_cloud_sql ? ["cloudsql-proxy", "code-server"] : ["code-server"]
 
       # --path-prefix mirrors webserver.tf (reverse-proxy subpath support)
@@ -303,7 +303,7 @@ resource "google_cloud_run_v2_service" "consolidated" {
     # --- Daemon (sidecar; scheduler, sensors, run queue, run monitoring) ---
     # Omitted when deployment_mode = "on-demand" and ondemand_daemon = "none".
     dynamic "containers" {
-      for_each = local.runs_daemon_sidecar ? [var.daemon_image] : []
+      for_each = local.runs_daemon_sidecar ? [local.daemon_image] : []
       content {
         name       = "daemon"
         image      = containers.value

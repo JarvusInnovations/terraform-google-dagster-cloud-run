@@ -508,7 +508,250 @@ gcloud run jobs list --region "$REGION" --project "$PROJECT" --format='value(nam
 ```
 
 The output `cloud_run_jobs_by_image` lists the same Jobs by image input, for
-grants made per Job.
+grants made per Job. If a workflow moves your images, read the next section:
+this repo ships one, and `images_from = "live"` keeps plans from rolling its
+work back.
+
+## Deploy on merge
+
+A consumer can deploy each merge without applying Terraform: a workflow in its
+own repository calls [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)
+in this one, which builds the images, rolls every resource that carries them,
+verifies and comments on the merged pull request. The module supplies the
+other half: a keyless identity for that workflow (`deploy_identity`) and plans
+that read the images the workflow rolled instead of rolling them back
+(`images_from = "live"`). Set both; neither implies the other.
+
+### Inputs and outputs
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `images_from` | `"inputs"` | `"inputs"`: every image input is required and is what runs (Terraform moves images, as above). `"live"`: an image input left `null` is read at plan time from what the instance runs now; a given one is used as given |
+| `webserver_image`, `daemon_image` | `null` | Required with `"inputs"` (the daemon image is not needed in `on-demand` with `ondemand_daemon = "none"`). With `"live"`, give them only to bootstrap or to pin |
+| `code_locations[<key>].image` | `null` | The same, per code location |
+| `deploy_identity` | `null` | `{ repository = "owner/name", branches = ["main"], workflow = ".github/workflows/deploy-dagster.yml", image_repository = "<Artifact Registry repository id or full name>", verify = false }`. Creates the deploy identity below |
+
+| Output | What it is |
+| --- | --- |
+| `images` | Per image input: the image it is planned with, `source` (`"given"` or `"live"`) and the resources that carry it. `tofu output images` after a plan shows where each image came from |
+| `deploy_workload_identity_provider` | The Workload Identity Federation provider's full name: the workflow's `workload_identity_provider` input. Null without `deploy_identity` |
+| `deploy_service_account_email` | The deploy account's email: the workflow's `service_account` input. Null without `deploy_identity` |
+
+### What `images_from = "live"` does
+
+With `images_from = "live"`, each image input left `null` is read at plan time
+from every resource that carries it: the webserver, daemon and code-server
+containers of the service (or of the split services and the daemon worker
+pool), and each Job's own template. A plan after a roll therefore shows no
+image change, and an unrelated apply never rolls one back. Nothing uses
+`ignore_changes`: Terraform still writes everything but the image references,
+and it reads those. Two things stop the plan instead of planning something
+wrong:
+
+- **Nothing running to read from.** On a new instance, or for a resource the
+  plan is about to create (a new code location, schedules or `wake_schedules`
+  just turned on), the provider fails the read with
+  `projects/…/services/<name> not found` (or `…/jobs/<name>`). If the resource
+  exists but lacks the container (the daemon sidecar just switched on), the
+  module fails with a message naming the input. Either way, give that image
+  input once, to bootstrap, apply, and leave it `null` again.
+- **A deploy stopped halfway.** A Job that runs another image than its service
+  fails the plan, naming both. Run the workflow again (for the last good
+  commit, to roll back), or pin the image by hand.
+
+The first plan after a roll can still show in-place updates that `gcloud`
+leaves behind on the services and Jobs it touched, such as `client = "gcloud"`
+and `client_version`, which the module does not set. They change no image;
+applying them makes one new revision of the same images.
+
+Do not put `depends_on` on the module block with `"live"`: a pending change
+in what it depends on defers the reads to apply time, and the plan shows the
+images as unknown.
+
+### The deploy identity
+
+`deploy_identity` creates its own Workload Identity Federation pool
+(`<name_prefix>-deploy`) and a GitHub provider in it whose condition admits a
+token only when all of these hold: `repository` is the given repository,
+`ref` is one of `refs/heads/<branch>` for the given branches, `workflow_ref` is
+`<repository>/<workflow>@refs/heads/<branch>` (the calling repository's own
+workflow file; when that file calls this repo's reusable workflow, GitHub
+still puts the caller's file there and names the reusable one in
+`job_workflow_ref`), and the event is `push` or `workflow_dispatch`. Only
+tokens through that pool, from that repository, may act as the deploy
+service account (`<name_prefix>-deploy@…`), which has no key.
+
+**What the deploy account can do**, each grant on one resource:
+
+- push and read images in the one Artifact Registry repository
+  (`roles/artifactregistry.writer`);
+- update the instance's services (the single service, or the split webserver
+  and each code server), the split daemon worker pool and each Job in
+  `cloud_run_jobs_by_image` (`roles/run.developer` on each);
+- deploy them as the accounts they already run as
+  (`roles/iam.serviceAccountUser` on the primary account, each run-worker
+  account and, with the wake Job, the wake account), which Cloud Run requires
+  to create a revision;
+- list Cloud Run Jobs in the project, through a custom role
+  `<name_prefix>_deploy_list_jobs` holding `run.jobs.list` alone, the one
+  permission that cannot be granted per Job (it reveals Job names and
+  labels; it changes nothing);
+- with `verify = true` and IAP on, pass IAP to the webserver
+  (`roles/iap.httpsResourceAccessor`), so the workflow can ask GraphQL whether
+  every code location loaded. IAP has no Dagster roles, so this also lets it do
+  what the UI can; it can already replace the code, so this adds little, but it
+  is your choice. Without IAP, `verify` needs the UI reachable some other way
+  (public ingress).
+
+**What it cannot do**: apply Terraform, read or change a secret, change any
+setting but the images (the workflow passes only `--image` and
+`DAGSTER_CURRENT_IMAGE`; the grants do not stop a hand-made `gcloud` call with
+the same identity from changing other settings of those resources, so the
+workflow file and its branch protection are part of the boundary), touch a
+bucket, or touch another instance's resources. The code it deploys runs as the
+instance's own accounts, with what they are granted: deploying is the same
+trust as merging to a deploying branch.
+
+Two things to read plainly. `roles/run.developer` is the narrowest predefined
+role that can update an image, and on those same resources it also allows
+deleting them, running a Job with a command or environment override, and
+opening a shell in a running instance; it does not allow changing who has
+access. And "no secret grant" means no direct one: an identity that can change
+what a service or Job runs can run code as that resource's account, and so
+reach whatever that account can (its secrets, the state bucket). That is true
+of any deploy identity.
+
+### Bootstrap
+
+1. Create an Artifact Registry Docker repository for the images (outside this
+   module). Push a first set of images by hand, or apply with them given.
+2. Set `deploy_identity` and `images_from = "live"`, give the three image
+   inputs (and each location's `image`) once, and apply. The project needs the
+   IAM Credentials and Security Token Service APIs on
+   (`iamcredentials.googleapis.com`, `sts.googleapis.com`). The applying
+   identity needs to create custom roles (`iam.roles.create`) and Workload
+   Identity pools. A pool or custom role you delete stays reserved for about
+   30 days (pools) or 7 to 37 days (roles), so re-creating one under the same
+   `name_prefix` in that window fails.
+3. Remove the image inputs. A plan now reads them and shows no change.
+4. Store the two outputs where the calling workflow reads them, e.g. as
+   repository variables:
+
+   ```sh
+   gh variable set DAGSTER_DEPLOY_WIF_PROVIDER --body "$(tofu output -raw deploy_workload_identity_provider)"
+   gh variable set DAGSTER_DEPLOY_SERVICE_ACCOUNT --body "$(tofu output -raw deploy_service_account_email)"
+   ```
+
+5. Add the calling workflow (below), at the path `deploy_identity.workflow`
+   names, on the default branch: GitHub starts a manual dispatch only for a
+   workflow file on the default branch. Dispatch it once for the commit that
+   runs now; its summary should say SUCCESS.
+
+### The calling workflow
+
+Pin the workflow and the module **at the same tag**. The workflow relies on
+names and labels the module creates; a workflow newer than the module fails
+before it builds or changes anything when the labels it needs are missing.
+
+```yaml
+# .github/workflows/deploy-dagster.yml in your repository
+name: Deploy Dagster
+
+on:
+  push:
+    branches: [main]
+    paths: ["my_pipeline/**", "Containerfile", "pyproject.toml", "uv.lock", "deploy/*.yaml"]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full commit SHA on this branch to deploy (to roll back: the last good one). Empty: the branch head."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+concurrency:
+  group: deploy-dagster
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/workflows/deploy.yml@<tag>
+    with:
+      project: my-project
+      region: us-central1
+      image_repository: us-central1-docker.pkg.dev/my-project/dagster
+      name_prefix: dagster
+      containerfile: Containerfile
+      context: .
+      workload_identity_provider: ${{ vars.DAGSTER_DEPLOY_WIF_PROVIDER }}
+      service_account: ${{ vars.DAGSTER_DEPLOY_SERVICE_ACCOUNT }}
+      sha: ${{ inputs.sha }}
+      # verify: true             # with deploy_identity.verify = true applied (behind IAP)
+      # dagster_url: https://dagster.example.com
+      # code_locations: pipeline # default: every location
+```
+
+`image_repository` here is the Docker path of the repository that
+`deploy_identity.image_repository` names. The workflow builds the
+`code-server`, `webserver` and `daemon` targets of the Containerfile (the
+[kit's](kit/Containerfile), or a copy) at the commit, tags them with its full
+SHA, and reuses any already pushed for that SHA. It then rolls, by digest,
+the services first (all containers of a service in one revision, all traffic
+to it), then the daemon worker pool, and only after those every labelled Job.
+Every code location gets the one code-server image; give `code_locations` to
+roll only some. It changes only `--image`, and `DAGSTER_CURRENT_IMAGE` on
+code-server containers and Jobs, never another setting or a secret, and never
+runs `tofu`.
+
+The three steps are also composite actions, for a pipeline of another shape:
+[`build`](.github/actions/build/action.yml),
+[`roll`](.github/actions/roll/action.yml) (find by label, roll, verify), and
+[`export-check`](.github/actions/export-check/action.yml), which runs the
+kit's schedule and bucket sensor exports from the code-server image on a pull
+request and fails when the committed `*.auto.tfvars.json` differs from a
+fresh export:
+
+```yaml
+# on: pull_request
+      - uses: actions/checkout@v7
+      - uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/actions/export-check@<tag>
+        with:
+          module: my_pipeline.definitions
+          code_location: pipeline
+          schedules_file: deploy/tf/schedules.auto.tfvars.json
+          bucket_sensors_file: deploy/tf/bucket_sensors.auto.tfvars.json
+```
+
+### Rollback
+
+Dispatch the calling workflow with `sha` set to the last good commit (the
+previous SUCCESS comment names it). It refuses a commit that is not on the
+branch, reuses that commit's images while the registry keeps them, and
+rebuilds them from the commit otherwise (the same code under a new digest).
+
+```sh
+gh workflow run deploy-dagster.yml --ref main -f sha=<full commit SHA>
+```
+
+When the workflow cannot run, roll back by hand as an owner: send the
+service's traffic to its previous revision
+(`gcloud run services update-traffic <service> --to-revisions <revision>=100`),
+then put each labelled Job on the matching image
+(`gcloud run jobs update <job> --image <image> --update-env-vars DAGSTER_CURRENT_IMAGE=<image>`
+for code-server Jobs). Until the service's template and the Jobs agree again,
+a plan with `images_from = "live"` fails as a deploy stopped halfway, which
+keeps an apply from acting on a half-rolled-back state; the next deploy, or a
+pin of the images, ends it. A pinned image (given in Terraform) lasts until
+the next deploy.
+
+### Taking it away
+
+Set `deploy_identity = null` and apply: the pool, provider, account and every
+grant are destroyed. Delete or disable the calling workflow too.
 
 ## Upgrading: moved resources
 

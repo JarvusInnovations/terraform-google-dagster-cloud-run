@@ -41,7 +41,7 @@ resource "google_cloud_run_v2_worker_pool" "daemon" {
 
     containers {
       name  = "daemon"
-      image = var.daemon_image
+      image = local.daemon_image
 
       # Run Dagster daemon
       command = ["dagster-daemon", "run"]

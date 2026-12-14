@@ -138,20 +138,46 @@ variable "hmac_env_names" {
 
 # Container images
 variable "webserver_image" {
-  description = "Container image URL for Dagster webserver"
+  description = "Container image URL for Dagster webserver. Required with images_from = \"inputs\" (the default). With images_from = \"live\", null (the default) reads the image the instance runs now; a value is used as given (to bootstrap, or to pin by hand)."
   type        = string
+  default     = null
 }
 
 variable "daemon_image" {
-  description = "Container image URL for Dagster daemon"
+  description = "Container image URL for Dagster daemon. Required with images_from = \"inputs\" (the default), except in on-demand with ondemand_daemon = \"none\". With images_from = \"live\", null (the default) reads the image the instance runs now; a value is used as given."
   type        = string
+  default     = null
+}
+
+variable "images_from" {
+  description = <<-EOT
+    Where image inputs left null come from:
+      - "inputs" (default): nowhere. Every image input must be given, and the
+                  given images are what every resource runs (Terraform moves images).
+      - "live":   read at plan time from what the instance runs now (the
+                  webserver, daemon and each code server from their containers,
+                  each Job from its own template), so a plan after a deploy
+                  workflow rolled new images shows no image change. A given image
+                  is still used as given. The plan fails when a null image has
+                  nothing running to read it from (give the images once, to
+                  bootstrap) and when resources that should run the same image
+                  run different ones (a deploy stopped halfway).
+    Never ignore_changes either way. See README, "Deploy on merge".
+  EOT
+  type        = string
+  default     = "inputs"
+
+  validation {
+    condition     = contains(["inputs", "live"], var.images_from)
+    error_message = "images_from must be \"inputs\" or \"live\"."
+  }
 }
 
 # Code locations configuration
 variable "code_locations" {
-  description = "Map of code location configurations"
+  description = "Map of code location configurations. image is required with images_from = \"inputs\" (the default); with images_from = \"live\" a null or omitted image reads the one the location runs now."
   type = map(object({
-    image             = string
+    image             = optional(string)
     module_name       = string
     port              = number
     run_worker_cpu    = string
@@ -526,4 +552,55 @@ variable "schedule_pause_role" {
   description = "With schedules, create a custom project role holding only cloudscheduler.jobs.get, list, pause and enable (resume), and grant it to the primary service account and to each code location's run-worker account (the tick's), so the UI's schedule toggle pauses and resumes the schedule's Cloud Scheduler jobs, and a tick that finds its schedule off pauses them. Set false where the deployer cannot create custom roles (iam.roles.create): the toggle then still works through the tick's own check, and a stopped schedule's jobs keep starting a tick that does nothing."
   type        = bool
   default     = true
+}
+
+variable "deploy_identity" {
+  description = <<-EOT
+    Off by default (null). Set, it creates what a GitHub Actions workflow needs to
+    build and roll this instance's images with no key (README, "Deploy on merge"):
+    a Workload Identity Federation pool and provider admitting only tokens from
+    `repository` ("owner/name"), on `branches` (branch names), from the calling
+    workflow file `workflow` (path in that repository, e.g.
+    ".github/workflows/deploy.yml"), on a push or a manual dispatch; and a deploy
+    service account those tokens may act as, with write on the Artifact Registry
+    repository `image_repository` (its id in project_id and region, or its full
+    name "projects/<p>/locations/<l>/repositories/<id>"), update on this
+    instance's services, worker pool and Jobs, act-as on the accounts they run as,
+    and one custom project role holding only run.jobs.list. `verify = true` with
+    IAP on also gives it IAP access to the webserver, so the workflow can ask
+    Dagster a read-only GraphQL question after a roll. It cannot apply Terraform,
+    read or change a secret, change any setting but the images, or touch another
+    instance. Almost always set with images_from = "live".
+  EOT
+  type = object({
+    repository       = string
+    branches         = list(string)
+    workflow         = string
+    image_repository = string
+    verify           = optional(bool, false)
+  })
+  default = null
+
+  validation {
+    condition     = var.deploy_identity == null || can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.deploy_identity.repository))
+    error_message = "deploy_identity.repository must be \"owner/name\"."
+  }
+
+  validation {
+    condition = var.deploy_identity == null || (
+      length(try(var.deploy_identity.branches, [])) > 0 &&
+      alltrue([for b in try(var.deploy_identity.branches, []) : can(regex("^[A-Za-z0-9._/-]+$", b)) && !startswith(b, "refs/")])
+    )
+    error_message = "deploy_identity.branches must be a non-empty list of plain branch names (\"main\", not \"refs/heads/main\")."
+  }
+
+  validation {
+    condition     = var.deploy_identity == null || can(regex("^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$", var.deploy_identity.workflow))
+    error_message = "deploy_identity.workflow must be the calling workflow's path in its repository, e.g. \".github/workflows/deploy.yml\"."
+  }
+
+  validation {
+    condition     = var.deploy_identity == null || can(regex("^([a-z][a-z0-9-]*|projects/[^/]+/locations/[^/]+/repositories/[a-z][a-z0-9-]*)$", var.deploy_identity.image_repository))
+    error_message = "deploy_identity.image_repository must be an Artifact Registry repository id (in project_id and region) or its full name \"projects/<project>/locations/<location>/repositories/<id>\"."
+  }
 }

@@ -41,6 +41,18 @@ resource "google_service_account" "dagster" {
       condition     = alltrue([for s in values(local.schedules) : contains(keys(var.code_locations), coalesce(s.code_location, "-"))])
       error_message = "Every schedules entry needs a code_location that is a key of code_locations (it may be omitted only when there is exactly one code location). Re-run the kit's export with the right --code-location."
     }
+    precondition {
+      condition = local.images_live || (
+        var.webserver_image != null &&
+        (var.daemon_image != null || !local.daemon_used) &&
+        alltrue([for v in values(var.code_locations) : v.image != null])
+      )
+      error_message = "With images_from = \"inputs\" (the default) every image input is required: webserver_image, daemon_image (unless on-demand with ondemand_daemon = \"none\") and each code_locations entry's image. To read null images from what the instance runs, set images_from = \"live\"."
+    }
+    precondition {
+      condition     = length(local.live_missing) == 0
+      error_message = "images_from = \"live\": nothing running to read ${join(", ", local.live_missing)} from. Give that image once, to bootstrap; after that leave it null."
+    }
   }
 }
 
