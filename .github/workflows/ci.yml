@@ -25,16 +25,19 @@ jobs:
       - name: Module tests (mocked providers, no credentials)
         run: tofu test
 
+      # Each example's Terraform root: the example directory itself, or its tf/
+      # (examples/complete is laid out as a whole consumer repository).
       - name: Validate examples
         run: |
-          for dir in examples/*/; do
+          for dir in examples/*/ examples/*/tf/; do
+            ls "$dir"*.tf >/dev/null 2>&1 || continue
             echo "=== $dir"
             (cd "$dir" && tofu init -backend=false -input=false && tofu validate)
           done
 
       - name: Example tests (mocked providers, no credentials)
         run: |
-          for dir in examples/*/; do
+          for dir in examples/*/ examples/*/tf/; do
             [ -d "$dir/tests" ] || continue
             echo "=== $dir"
             (cd "$dir" && tofu test)
@@ -91,6 +94,25 @@ jobs:
             exit 1
           fi
 
+      # The complete example ships generated maps and a copy of the kit's
+      # Containerfile: both must be what they claim to be.
+      - name: Export check against examples/complete, and its Containerfile is the kit's
+        if: matrix.dagster == 'locked'
+        working-directory: kit
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/exports-complete" && mkdir -p "$out"
+          ex=../examples/complete
+          PYTHONPATH="$ex:." uv run --locked python -m cloud_scheduler export \
+            --module my_pipeline.definitions --code-location pipeline --out "$out/schedules.json"
+          PYTHONPATH="$ex:." uv run --locked python -m bucket_sensor export \
+            --module my_pipeline.definitions --code-location pipeline --out "$out/sensors.json"
+          check=../.github/scripts/dagster_deploy.py
+          python3 "$check" compare-export --committed "$ex/tf/schedules.auto.tfvars.json" --fresh "$out/schedules.json"
+          python3 "$check" compare-export --committed "$ex/tf/bucket_sensors.auto.tfvars.json" --fresh "$out/sensors.json"
+          diff -u Containerfile "$ex/Containerfile" || {
+            echo "::error::examples/complete/Containerfile differs from kit/Containerfile; copy the kit's again"; exit 1; }
+
   kit-image:
     name: Kit image check (${{ matrix.template }})
     runs-on: ubuntu-latest
@@ -102,9 +124,16 @@ jobs:
         # bucket-state: kit/dagster-bucket-state.yaml.tmpl as shipped, with
         # dagster-gcs-storage from PyPI (the fixture's lock), against the
         # fake-gcs-server storage emulator the package's own CI uses.
-        template: [cloud-sql, bucket-state]
+        # complete: examples/complete's own build context as a consumer copies
+        # it (its pyproject.toml, uv.lock, package and deploy/ files, the kit's
+        # two modules beside them), against the same emulator.
+        template: [cloud-sql, bucket-state, complete]
     env:
       TEMPLATE: ${{ matrix.template }}
+      # The bucket-state images keep their state in the emulated bucket.
+      BUCKET_STATE: ${{ matrix.template != 'cloud-sql' }}
+      # The schedule the tick fires: the example's whose package is built.
+      SCHEDULE: ${{ matrix.template == 'complete' && 'daily_report' || 'nightly_report' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -117,12 +146,21 @@ jobs:
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/kit-image" && mkdir -p "$ctx/deploy"
-          cp kit/tests/image/pyproject.toml kit/tests/image/uv.lock "$ctx/"
-          cp -r examples/ondemand-no-sql/my_pipeline "$ctx/"
-          cp kit/Containerfile kit/cloud_scheduler.py kit/bucket_sensor.py "$ctx/"
-          cp kit/workspace.yaml.tmpl "$ctx/deploy/workspace.yaml"
+          if [ "$TEMPLATE" = complete ]; then
+            # As README step 3 of examples/complete lays it out: the directory, then the kit's modules.
+            cp -r examples/complete/pyproject.toml examples/complete/uv.lock examples/complete/Containerfile \
+              examples/complete/my_pipeline examples/complete/deploy "$ctx/"
+            cp kit/cloud_scheduler.py kit/bucket_sensor.py "$ctx/"
+          else
+            cp kit/tests/image/pyproject.toml kit/tests/image/uv.lock "$ctx/"
+            cp -r examples/ondemand-no-sql/my_pipeline "$ctx/"
+            cp kit/Containerfile kit/cloud_scheduler.py kit/bucket_sensor.py "$ctx/"
+            cp kit/workspace.yaml.tmpl "$ctx/deploy/workspace.yaml"
+          fi
           switch_on() { sed -e 's/^# scheduler:/scheduler:/' -e '/^scheduler:/,/^$/s/^#   /  /' "$1"; }
-          if [ "$TEMPLATE" = bucket-state ]; then
+          if [ "$TEMPLATE" = complete ]; then
+            grep -q '^    module: dagster_gcs_storage$' "$ctx/deploy/dagster.yaml"
+          elif [ "$TEMPLATE" = bucket-state ]; then
             switch_on kit/dagster-bucket-state.yaml.tmpl > "$ctx/deploy/dagster.yaml"
             grep -q '^    module: dagster_gcs_storage$' "$ctx/deploy/dagster.yaml"
           else
@@ -143,7 +181,7 @@ jobs:
       # manager's client. Flags as in dagster-gcs-storage's CI, with the host name the
       # containers use.
       - name: Start the storage emulator with the state and logs buckets
-        if: matrix.template == 'bucket-state'
+        if: matrix.template != 'cloud-sql'
         run: |
           set -euo pipefail
           docker run -d --name fake-gcs --network kit-check -p 127.0.0.1:4443:4443 \
@@ -172,7 +210,7 @@ jobs:
               -e GCP_PROJECT_ID=ci -e GCP_REGION=us-central1 -e DAGSTER_LOGS_BUCKET=ci \
               --env-file "$RUNNER_TEMP/storage.env" \
               "kit-$target" dagster instance info | tee "$RUNNER_TEMP/info-$target.txt"
-            if [ "$TEMPLATE" = bucket-state ]; then
+            if [ "$BUCKET_STATE" = true ]; then
               grep -q '^run_storage: GCSRunStorage' "$RUNNER_TEMP/info-$target.txt" || {
                 echo "::error::$target did not load dagster-gcs-storage"; exit 1; }
             fi
@@ -227,7 +265,7 @@ jobs:
       # by the webserver. The daemon is stopped first (SIGTERM, so its buffered
       # writes flush), so nothing tries to launch the run with the fake credentials.
       - name: Fire the tick and read the state back from the bucket
-        if: matrix.template == 'bucket-state'
+        if: matrix.template != 'cloud-sql'
         run: |
           set -euo pipefail
           docker stop daemon >/dev/null
@@ -235,8 +273,8 @@ jobs:
             -v "$RUNNER_TEMP/fake-adc.json:/adc.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
             -e GCP_PROJECT_ID=ci -e GCP_REGION=us-central1 --env-file "$RUNNER_TEMP/storage.env" \
             kit-code-server python -m cloud_scheduler tick --module my_pipeline.definitions \
-            --code-location pipeline --schedule nightly_report 2>&1 | tee "$RUNNER_TEMP/tick.txt"
-          grep -q 'schedule nightly_report: runs \[' "$RUNNER_TEMP/tick.txt" || {
+            --code-location pipeline --schedule "$SCHEDULE" 2>&1 | tee "$RUNNER_TEMP/tick.txt"
+          grep -q "schedule $SCHEDULE: runs \[" "$RUNNER_TEMP/tick.txt" || {
             echo "::error::the tick fired no run"; exit 1; }
           if grep -q 'INFO alembic' "$RUNNER_TEMP/tick.txt"; then echo "::error::the tick logged alembic INFO lines"; exit 1; fi
           objects() { curl -fsS "http://127.0.0.1:4443/storage/v1/b/ci-state/o?prefix=$1" | jq -r '.items // [] | .[].name'; }
@@ -246,14 +284,15 @@ jobs:
             [ "$count" -gt 0 ] || { echo "::error::nothing under gs://ci-state/$prefix"; exit 1; }
           done
           if objects "" | grep -v '^dagster/'; then echo "::error::state written outside the prefix"; exit 1; fi
-          docker exec webserver python -c '
-          import json, urllib.request
+          docker exec -e SCHEDULE="$SCHEDULE" webserver python -c '
+          import json, os, urllib.request
+          schedule = os.environ["SCHEDULE"]
           query = "{ runsOrError { ... on Runs { results { runId status tags { key value } } } } instance { daemonHealth { allDaemonStatuses { daemonType healthy } } } }"
           req = urllib.request.Request("http://127.0.0.1:3000/graphql", json.dumps({"query": query}).encode(), {"Content-Type": "application/json"})
           data = json.load(urllib.request.urlopen(req))["data"]
           print(json.dumps(data, indent=1))
-          runs = [r for r in data["runsOrError"]["results"] if {"key": "dagster/schedule_name", "value": "nightly_report"} in r["tags"]]
-          assert len(runs) == 1, "the webserver does not see exactly one run of nightly_report"
+          runs = [r for r in data["runsOrError"]["results"] if {"key": "dagster/schedule_name", "value": schedule} in r["tags"]]
+          assert len(runs) == 1, f"the webserver does not see exactly one run of {schedule}"
           assert runs[0]["status"] == "QUEUED", runs[0]["status"]
           assert any(d["healthy"] for d in data["instance"]["daemonHealth"]["allDaemonStatuses"]), "no healthy daemon heartbeat"
           '
@@ -313,6 +352,23 @@ jobs:
             -var 'wake_schedules=["55 5 * * *"]' \
             -var 'bucket_sensors={}' \
             -var 'labels={env="ci"}'
+
+      # The complete example's documented terraform.tfvars.example as given (the
+      # bootstrap: images given, IAP and the deploy identity on), with the
+      # hostname on and then off. As above, the bucket sensor is emptied (its
+      # plan-time read needs credentials) and so is the project number's read;
+      # the example's mocked tofu test plans both.
+      - name: Complete example plan succeeds
+        working-directory: examples/complete/tf
+        run: |
+          tofu init -backend=false -input=false
+          for extra in -var=hostname=dagster.example.com ""; do
+            echo "=== ${extra:-no hostname}"
+            tofu plan -input=false -var-file=terraform.tfvars.example \
+              -var project_number=123456789012 \
+              -var 'bucket_sensors={}' \
+              -var 'labels={env="ci"}' $extra
+          done
 
       - name: Single-instance modes reject two code locations (precondition)
         working-directory: examples/consolidated-starter
