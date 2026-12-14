@@ -15,6 +15,11 @@ serverless, no GKE cluster, no VMs.
 > How to pin a version, with Terraform or OpenTofu:
 > [Module source and versions](#module-source-and-versions).
 
+**Start here:** [Quick start: scale to zero, no SQL database](#start-here-scale-to-zero-no-sql-database)
+walks through the headline setup from an empty project to a run launched by
+a file landing in a bucket, and [Tearing it down](#tearing-it-down) removes
+it again.
+
 ## What it deploys
 
 | Component | Cloud Run shape |
@@ -25,11 +30,222 @@ serverless, no GKE cluster, no VMs.
 | Run workers | Job per code location, launched per-run by [`dagster-contrib-gcp`](https://github.com/dagster-io/community-integrations/tree/main/libraries/dagster-contrib-gcp)'s `CloudRunRunLauncher` |
 | Run/event storage | Either Cloud SQL Postgres or no SQL database at all (see [Running without Cloud SQL](#running-without-cloud-sql)). For Cloud SQL the *instance* is yours to provide (`cloud_sql_connection_name`); **by default the module provisions the database + user inside it**. Set `manage_database = false` + `db_password` when the database + user are provisioned externally too (e.g. a multi-tenant shared instance) |
 
-The module also creates per-code-location service accounts with least-privilege
-IAM, Secret Manager plumbing for the Postgres URL (with Cloud SQL), a
-compute-logs bucket, and optionally a state bucket for object-storage run
-storage, Cloud Scheduler wake-ups for `on-demand` mode, and per-run-worker GCS
-HMAC keys for DuckDB/dbt-duckdb `gs://` writes.
+The module also creates per-code-location service accounts, granted per
+resource where Google Cloud allows it (the grants it has to make on the whole
+project are listed in [Project-wide grants](#project-wide-grants)), Secret
+Manager plumbing for the Postgres URL (with Cloud SQL), a compute-logs bucket,
+and optionally a state bucket for object-storage run storage, Cloud Scheduler
+wake-ups for `on-demand` mode, and per-run-worker GCS HMAC keys for
+DuckDB/dbt-duckdb `gs://` writes.
+
+## Start here: scale to zero, no SQL database
+
+The headline setup: the `on-demand` topology (one Cloud Run service that
+scales to zero), no SQL database, one Dagster schedule fired by Cloud
+Scheduler and one bucket sensor. The files come from
+[`examples/ondemand-no-sql/`](examples/ondemand-no-sql/); this section is the
+whole walk-through.
+
+> **Not yet reproducible from this repository alone.** With no SQL database,
+> Dagster keeps its run, event-log and schedule state in the state bucket
+> through a Dagster storage backend, a separate Python package. **That
+> backend package is not published yet**, so step 4's `storage:` block
+> cannot be filled in from public sources today. Everything else here works
+> as written. Without a backend, Dagster falls back to SQLite on each
+> container's own disk: plan and apply succeed, but the service, the tick Job
+> and each run worker each see a private, empty instance, so schedules and
+> sensors do not work. When the backend package is published, the kit will
+> install it and ship a `dagster.yaml` template for it, and this section will
+> name it and the versions each release is tested with. Until then, to try
+> the module end to end, use Cloud SQL:
+> [`examples/consolidated-starter`](examples/consolidated-starter/) with
+> `-var deployment_mode=on-demand` also scales to zero (the Cloud SQL
+> instance still costs money at rest).
+
+### 1. Prerequisites
+
+- A Google Cloud project with billing enabled.
+- An identity to run `tofu apply` that may create service accounts, IAM
+  grants (some on the project, see [Project-wide grants](#project-wide-grants)),
+  a custom role (`iam.roles.create`), Cloud Run services and Jobs, buckets,
+  Pub/Sub topics and subscriptions, Cloud Scheduler jobs and the sensor
+  bucket's notification, and act as the service accounts it creates
+  (`iam.serviceAccounts.actAs`). Owner of a sandbox project covers all of it.
+- `gcloud`, logged in as that identity (`gcloud auth login`, and
+  `gcloud auth application-default login` for the Google provider).
+- `docker`, [`uv`](https://docs.astral.sh/uv/), and OpenTofu or Terraform
+  ≥ 1.6.
+- An Artifact Registry Docker repository in your region:
+  `gcloud artifacts repositories create dagster --repository-format=docker --location=<region>`,
+  then `gcloud auth configure-docker <region>-docker.pkg.dev`.
+- The bucket your sensor watches. It must exist before `tofu apply`; the
+  module never creates it (see [Bucket sensors](#bucket-sensors) to create it
+  in the same root module).
+
+### 2. Enable the APIs
+
+The module enables no APIs. For this setup, exactly these:
+
+| API | Needed for |
+| --- | --- |
+| `run.googleapis.com` | the service, the run-worker Job and the tick Job |
+| `iam.googleapis.com` | the service accounts and the schedule-toggle custom role |
+| `cloudresourcemanager.googleapis.com` | the project-level grants (Terraform reads and edits the project's IAM policy through it) |
+| `artifactregistry.googleapis.com` | your images |
+| `storage.googleapis.com` | the logs and state buckets, and the sensor bucket's notification |
+| `cloudscheduler.googleapis.com` | the schedule's Cloud Scheduler job |
+| `pubsub.googleapis.com` | the sensor's topic and subscriptions |
+
+```sh
+gcloud services enable run.googleapis.com iam.googleapis.com \
+  cloudresourcemanager.googleapis.com artifactregistry.googleapis.com \
+  storage.googleapis.com cloudscheduler.googleapis.com pubsub.googleapis.com \
+  --project <project>
+```
+
+Not needed here: `sqladmin` (no Cloud SQL); `secretmanager` (only with Cloud
+SQL, `secret_grants`, `run_worker_secret_env` or `enable_dbt_hmac_keys`);
+`iamcredentials`, `eventarc` and `workflows` (only behind IAP with bucket
+sensors); `iamcredentials` and `sts` (only with `deploy_identity`).
+
+### 3. Lay out your project
+
+```sh
+REPO=<a clone of this repository, checked out at the tag you pin>
+uv init --bare --python 3.12 my-pipeline && cd my-pipeline   # or your own project
+uv add dagster dagster-webserver dagster-gcp dagster-contrib-gcp \
+  google-cloud-pubsub google-cloud-scheduler
+
+cp -r "$REPO/examples/ondemand-no-sql/my_pipeline" .   # or your own package
+cp "$REPO/kit/Containerfile" "$REPO/kit/cloud_scheduler.py" "$REPO/kit/bucket_sensor.py" .
+mkdir -p deploy tf
+cp "$REPO/kit/dagster.yaml.tmpl" deploy/dagster.yaml
+cp "$REPO/kit/workspace.yaml.tmpl" deploy/workspace.yaml
+cp "$REPO/examples/ondemand-no-sql/"{main.tf,variables.tf,terraform.tfvars.example} tf/
+printf '.venv/\n.git/\ntf/\n' > .dockerignore
+```
+
+Each package is needed: `dagster` and `dagster-webserver` run the instance;
+`dagster-gcp` provides the compute-log manager the kit's `dagster.yaml`
+names; **`dagster-contrib-gcp` is required even though your code never
+imports it**, because the kit's `dagster.yaml` names its
+`CloudRunRunLauncher`, and every process that loads the instance fails
+without it; `google-cloud-pubsub` is for `bucket_sensor.py` and
+`google-cloud-scheduler` for `cloud_scheduler.py`. The storage backend's
+package will join this line once it is published. `--python 3.12` matches the
+kit's base image; a project that requires a newer Python fails the image
+build's `uv sync`.
+
+Then:
+
+- In `tf/main.tf`, replace `source = "../.."` with the module source
+  ([Module source and versions](#module-source-and-versions)).
+- In `my_pipeline/definitions.py`, set `LANDING_BUCKET` to your sensor's
+  bucket.
+
+### 4. Edit `deploy/dagster.yaml`
+
+1. **Storage.** Replace the `storage:` block (Postgres) with the backend's
+   configuration, reading `DAGSTER_STATE_BUCKET` and `DAGSTER_STATE_PREFIX`
+   through Dagster's `env:` indirection. This is the step that waits on the
+   unpublished backend package (above).
+2. **The scheduler switch.** Uncomment the `scheduler:` block, so the tick
+   Job fires schedules and Dagster expects no scheduler daemon.
+3. **If `name_prefix` is not `dagster`**, change two lines to match it:
+   the run launcher's `pipeline: dagster-run-worker-pipeline` becomes
+   `pipeline: <name_prefix>-run-worker-pipeline`, and the scheduler's
+   `name_prefix: dagster` becomes `name_prefix: <name_prefix>`.
+
+Keep the run launcher, the queued run coordinator and the compute-log blocks.
+`deploy/workspace.yaml` needs no edit for the location key `pipeline`.
+
+### 5. Build and push the images
+
+```sh
+export REGION=<region> PROJECT=<project>
+export REGISTRY=$REGION-docker.pkg.dev/$PROJECT/dagster
+export TAG=$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M)
+
+docker build -f Containerfile --target webserver   -t "$REGISTRY/dagster-webserver:$TAG" .
+docker build -f Containerfile --target daemon      -t "$REGISTRY/dagster-daemon:$TAG" .
+docker build -f Containerfile --target code-server -t "$REGISTRY/dagster-code-server:$TAG" \
+  --build-arg DAGSTER_MODULE_NAME=my_pipeline.definitions .
+for image in webserver daemon code-server; do docker push "$REGISTRY/dagster-$image:$TAG"; done
+```
+
+### 6. Export the schedule and the sensor
+
+From the code-server image you just built, into `tf/`:
+
+```sh
+cd tf
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" -w /opt/dagster \
+  "$REGISTRY/dagster-code-server:$TAG" \
+  python -m bucket_sensor export --module my_pipeline.definitions \
+  --code-location pipeline --out /out/bucket_sensors.auto.tfvars.json
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" -w /opt/dagster \
+  "$REGISTRY/dagster-code-server:$TAG" \
+  python -m cloud_scheduler export --module my_pipeline.definitions \
+  --code-location pipeline --out /out/schedules.auto.tfvars.json
+```
+
+This writes `bucket_sensors.auto.tfvars.json` and `schedules.auto.tfvars.json`,
+which `tofu` loads on its own. They are generated: re-run the export after
+changing a sensor or schedule, never edit them.
+
+### 7. Apply
+
+```sh
+cp terraform.tfvars.example terraform.tfvars   # then set every value in it
+tofu init
+tofu apply
+```
+
+`terraform.tfvars` takes the project, region, `name_prefix` (default
+`dagster`) and the three images (`$REGISTRY/dagster-<target>:$TAG`). The
+project, region and images have no default, so one you forget fails the plan
+instead of deploying a placeholder. The apply
+creates one Cloud Run service named `<name_prefix>`, the run-worker Job
+`<name_prefix>-run-worker-pipeline`, the tick Job `<name_prefix>-tick-pipeline`
+and its Cloud Scheduler job, the sensor's topic, notification and
+subscriptions, the logs and state buckets, the service accounts and their
+grants.
+
+### 8. Open the UI
+
+The service is private: no IAP, no public access. With `gcloud` logged in as
+an identity that may invoke it (Owner may; otherwise grant yourself
+`roles/run.invoker` on the service), proxy it to `http://127.0.0.1:8080`:
+
+```sh
+gcloud run services proxy <name_prefix> --region=<region> --project=<project>
+```
+
+The service's name is your `name_prefix` (`dagster` by default). Without a
+`gcloud` user login on your machine:
+
+- Run the same command in [Cloud Shell](https://shell.cloud.google.com),
+  which is already logged in as you, and open port 8080 with its Web Preview.
+- Or check the deployment from anywhere with an ID token of any identity that
+  holds `roles/run.invoker` on the service, such as a service account:
+  `curl -H "Authorization: Bearer <ID token>" "$(tofu output -raw webserver_url)/server_info"`
+  answers with the Dagster version once the instance is up (the first request
+  wakes it, so allow a cold start).
+- Or set `iap_allowed_domain` (and `project_number`) and sign in with a
+  Google account in the browser; see [Ingress postures](#ingress-postures).
+
+### 9. Try it
+
+Copy a file under `incoming/` in the sensor's bucket with the instance scaled
+to zero (`gcloud storage cp <file> gs://<bucket>/incoming/`). The bucket's
+notification wakes the instance, the `landing_files` tick shows in the UI and
+one run of `ingest_file` launches. `nightly_report` fires at 6:00 New York
+time without waking anything until it queues its run.
+
+### 10. Tear it down
+
+See [Tearing it down](#tearing-it-down): two buckets must be emptied first,
+and some names stay reserved for weeks after deletion.
 
 ## Module source and versions
 
@@ -130,6 +346,16 @@ and the code server reached over `localhost:3030`. Without Cloud SQL the
 proxy sidecar is not created, so the default sizing totals 1 vCPU / 2Gi.
 
 ## Running without Cloud SQL
+
+> **The bucket-state backend package is not published yet.** This mode needs
+> a Dagster storage backend that keeps run, event-log and schedule state in
+> object storage. The one it was built and run with is a separate package
+> that is not public yet, so this mode cannot be reproduced from this
+> repository alone today. The module side below is complete and released.
+> When the backend package is published, the kit will install it and ship a
+> `dagster.yaml` template for it, and this section will name it and the
+> versions each release is tested with. Any other backend that meets the
+> contract below works the same way.
 
 Leave `cloud_sql_connection_name` unset (it defaults to `null`) to run Dagster
 on a storage backend that needs no SQL database, for example one that keeps
@@ -562,7 +788,6 @@ work back (both unreleased).
 
 Everything in this section (`images_from`, `deploy_identity`, the deploy
 workflow and its actions) is on `main` but not in a release tag yet.
-
 
 A consumer can deploy each merge without applying Terraform: a workflow in its
 own repository calls [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)
