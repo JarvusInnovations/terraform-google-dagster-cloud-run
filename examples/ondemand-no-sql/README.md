@@ -9,7 +9,7 @@ beyond the objects it stores. See the root README's
 ["Running without Cloud SQL"](../../README.md#running-without-cloud-sql).
 
 **To deploy it, follow the root README's
-[quick start](../../README.md#start-here-scale-to-zero-no-sql-database)**,
+[quick start](../../README.md#quick-start-scale-to-zero-no-sql-database)**,
 which is the walk-through for this directory from an empty project to a run
 launched by a file landing in a bucket. This page explains what is in the
 directory.
