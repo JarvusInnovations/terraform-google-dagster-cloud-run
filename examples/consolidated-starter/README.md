@@ -25,7 +25,9 @@ SQL, or Artifact Registry without one.
   ≥ 1.6 installed locally.
 - The APIs this module needs enabled on the project: `run.googleapis.com`,
   `sqladmin.googleapis.com`, `secretmanager.googleapis.com`,
-  `iam.googleapis.com`, `artifactregistry.googleapis.com`.
+  `iam.googleapis.com`, `cloudresourcemanager.googleapis.com` (the
+  project-level grants), `artifactregistry.googleapis.com`,
+  `storage.googleapis.com`.
 
 ## 1. Start your Dagster project
 
@@ -41,10 +43,17 @@ my-pipeline/
     └── definitions.py       # exports `defs = dg.Definitions(...)`
 ```
 
-`uv add dagster dagster-webserver dagster-gcp` gets you the packages every
-target needs; add your pipeline's own dependencies (`dagster-contrib-gcp`
-is only needed at runtime by the run launcher config below, not imported by
-your code).
+Every target needs these packages; add your pipeline's own dependencies
+beside them:
+
+```sh
+uv add dagster dagster-webserver dagster-gcp dagster-contrib-gcp dagster-postgres
+```
+
+The kit's `dagster.yaml` names classes from three of them, so the instance
+fails to load without them even though your code imports none of them:
+`dagster-postgres` (the Postgres storage), `dagster-contrib-gcp` (the
+`CloudRunRunLauncher`) and `dagster-gcp` (the compute-log manager).
 
 ## 2. Wire up the kit
 
@@ -144,8 +153,11 @@ rather than opening the `run.app` URL directly. In `consolidated` mode the
 module names the Service after `name_prefix` (default `dagster`):
 
 ```sh
-gcloud run services proxy dagster --region=<region> --project=<project>
+gcloud run services proxy <name_prefix> --region=<region> --project=<project>
 ```
+
+Without a `gcloud` user login, see the root README's
+["Open the UI"](../../README.md#8-open-the-ui) for other ways in.
 
 This opens `http://127.0.0.1:8080` forwarding to the Cloud Run service with
 your `gcloud` identity's credentials. You should see the Dagster UI with the
