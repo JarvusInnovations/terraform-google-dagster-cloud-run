@@ -48,7 +48,13 @@ complete example and says it is the one the README leads with.
 ## Validation
 
 - [x] The example passes `tofu validate` and the offline plan checks in CI
-- [ ] Real: applied from an empty project by the walk-through alone; a dropped file launches a run from zero; the schedule fires; a merge deploys; then destroyed with nothing left
+- The real walk-through, split by what one live run (README at `b52f757`, no hostname, no deploy identity) proved:
+  - [x] Real: applied by the walk-through alone (39 added, 0 changed, 0 destroyed); removing the image lines planned no resource change
+  - [x] Real: a dropped file launches a run from zero (RUN_SUCCESS 53.5 s after the upload began)
+  - [x] Real: the schedule fires (a forced Cloud Scheduler run queued exactly one run, RUN_SUCCESS at 49.6 s)
+  - [x] Real: sign-in is enforced (an unauthenticated request got 302 to Google sign-in)
+  - [ ] Real: browser sign-in, the custom hostname, the deploy identity and a merge deploy (not walked on a live project; the 51 and 53 counts remain from the mocked plan)
+  - [ ] Real: destroyed with nothing left (destroy in progress at the time of writing; result recorded in the PR #15 conversation)
 - [x] The example depends on nothing private
 - [x] README: cost at rest and "start here" appear before any reference material
 
@@ -106,13 +112,33 @@ complete example and says it is the one the README leads with.
   `files.pythonhosted.org`; the base image is the public
   `ghcr.io/astral-sh/uv` one; the kit files come from the public tag. The
   image build above used only those.
-- **Not proven** (box unticked): nothing here was applied to a live project.
-  The real box needs a fresh walk-through, from an empty project in an
-  organization with a Workspace domain and a verified domain, by the README
-  alone: apply, a dropped file launching a run from zero, a schedule firing,
-  a merge deploying through the reusable workflow, then destroy. Until then
-  the README says the walk-through as a whole has not been run, and its live
-  resource count is given as the mocked one.
+- **Live walk-through, 2026-12-14 (times UTC).** A newcomer applied this
+  directory from its README at `b52f757` on a temporary stack in a real
+  project, with no hostname and no deploy identity, and logged fourteen
+  stuck points: 1 to 7 before the apply, 8 to 14 after. All of them are fixed
+  in the README. Results:
+  - apply: 39 added, 0 changed, 0 destroyed. No Eventarc 403 on the first
+    apply. With the image lines removed, the plan changed no resource, only
+    the `images` output, which reads `live` after an outputs-only apply. So
+    `images_from = "live"` works without the deploy identity;
+  - with the instance at zero, a file dropped under the sensor's prefix
+    launched one run. The wake workflow started 5.1 s after the upload
+    began, and the run reached RUN_SUCCESS at 53.5 s;
+  - a forced Cloud Scheduler run queued exactly one run, RUN_SUCCESS at
+    49.6 s. Its log line shows the scheduled time in UTC (`T11:00` for 6:00
+    New York);
+  - the daemon's `Received interrupt` line came 15 min 6 s and 15 min 8 s
+    after the last request;
+  - an unauthenticated request got 302 to accounts.google.com. No browser
+    sign-in was done; the sensor's ticks were confirmed from the service
+    logs instead;
+  - `gcloud logging read` with ADC or token-file credentials hit a 429 on the
+    credentials' quota project, and `--billing-project` fixed it;
+  - the destroy was in progress when this was written; its result is
+    recorded in the PR #15 conversation.
+- **Not walked on a live project:** the custom hostname, the deploy identity
+  and deploy on merge (a merge deploy), and browser sign-in. The 51 and 53
+  counts in the README remain from the mocked plan.
 
 ## Follow-ups
 
