@@ -36,7 +36,7 @@ provider "google-beta" {
 }
 
 module "dagster" {
-  source = "../.." # registry consumers: JarvusInnovations/dagster-cloud-run/google
+  source = "../.." # your copy: see the README's "Module source and versions" (Terraform Registry, or a Git tag for OpenTofu)
 
   project_id  = var.project_id
   region      = var.region

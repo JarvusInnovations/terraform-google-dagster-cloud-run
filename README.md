@@ -3,8 +3,17 @@
 Deploy open-source [Dagster](https://dagster.io) on Google Cloud Run — fully
 serverless, no GKE cluster, no VMs.
 
-> **Status: pre-release.** Extracted from two production deployments; not yet
-> published to the Terraform Registry. Interfaces may change until `v1.0.0`.
+> **Status: pre-1.0.** Extracted from two production deployments. Interfaces
+> may change between minor versions until `v1.0.0`.
+>
+> **Which version this README describes.** This is the README on `main`, which
+> can be ahead of the latest
+> [release tag](https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run/tags).
+> Sections marked **(unreleased)** describe features that are on `main` but
+> not in a tag yet. To read the README for the version you pin, open it at
+> that tag: `https://github.com/JarvusInnovations/terraform-google-dagster-cloud-run/blob/<tag>/README.md`.
+> How to pin a version, with Terraform or OpenTofu:
+> [Module source and versions](#module-source-and-versions).
 
 ## What it deploys
 
@@ -22,13 +31,50 @@ compute-logs bucket, and optionally a state bucket for object-storage run
 storage, Cloud Scheduler wake-ups for `on-demand` mode, and per-run-worker GCS
 HMAC keys for DuckDB/dbt-duckdb `gs://` writes.
 
-## Usage
+## Module source and versions
+
+The module is published on the
+[Terraform Registry](https://registry.terraform.io/modules/JarvusInnovations/dagster-cloud-run/google)
+as `JarvusInnovations/dagster-cloud-run/google`; each release is a `vX.Y.Z`
+tag on this repository, and the registry lists the same versions.
+
+**Terraform** resolves the short name from the Terraform Registry. Pin a
+version range:
 
 ```hcl
 module "dagster" {
-  # Until the registry release, pin a git ref:
-  # source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=<tag>"
-  source = "JarvusInnovations/dagster-cloud-run/google"
+  source  = "JarvusInnovations/dagster-cloud-run/google"
+  version = "~> 0.5" # any 0.x from 0.5 on; pre-1.0 minors may change inputs, so read the release notes
+  # ...
+}
+```
+
+**OpenTofu** resolves short names from its own registry,
+`registry.opentofu.org`, where this module is not listed: with the short
+name, `tofu init` fails with "cannot be found in the module registry at
+registry.opentofu.org". Use the Git source with a tag instead (a Git source
+takes no `version` argument; the tag is the version):
+
+```hcl
+module "dagster" {
+  source = "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.5.0" # the tag you pin
+  # ...
+}
+```
+
+The Git form works with Terraform too. Pin the tag whose README you read
+(see the note at the top), and move it deliberately.
+
+## Usage: Cloud SQL, consolidated, IAP
+
+A fuller example than the [quick start](#start-here-scale-to-zero-no-sql-database):
+Cloud SQL for storage, the always-on `consolidated` topology, and the UI
+behind IAP.
+
+```hcl
+module "dagster" {
+  source  = "JarvusInnovations/dagster-cloud-run/google" # or the Git source, above
+  version = "~> 0.5"
 
   project_id                = var.project_id
   region                    = "us-central1"
@@ -345,7 +391,7 @@ OIDC token from the same invoker account `wake_schedules` uses
 (`wake_service_account_email`). With `ondemand_daemon = "none"` the plan fails:
 nothing would evaluate the sensor.
 
-**Behind IAP the wake is a relay.** With `iap_allowed_domain` set, IAP refuses
+**Behind IAP the wake is a relay (unreleased).** With `iap_allowed_domain` set, IAP refuses
 the push's OIDC token (see [Schedules in on-demand mode](#schedules-in-on-demand-mode)),
 so the push subscription is not created. In `on-demand` with the daemon
 sidecar the module instead creates one Workflows workflow,
@@ -510,9 +556,13 @@ gcloud run jobs list --region "$REGION" --project "$PROJECT" --format='value(nam
 The output `cloud_run_jobs_by_image` lists the same Jobs by image input, for
 grants made per Job. If a workflow moves your images, read the next section:
 this repo ships one, and `images_from = "live"` keeps plans from rolling its
-work back.
+work back (both unreleased).
 
-## Deploy on merge
+## Deploy on merge (unreleased)
+
+Everything in this section (`images_from`, `deploy_identity`, the deploy
+workflow and its actions) is on `main` but not in a release tag yet.
+
 
 A consumer can deploy each merge without applying Terraform: a workflow in its
 own repository calls [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)
@@ -770,7 +820,7 @@ One change does show in an upgrade plan: the module-created logs bucket
 organization policy, the plan shows an **in-place update** of
 `google_storage_bucket.logs[0]`, not a replacement; objects are untouched.
 
-Behind IAP, a deployment with bucket sensors in `on-demand` sees each
+(Unreleased.) Behind IAP, a deployment with bucket sensors in `on-demand` sees each
 sensor's push wake subscription (`google_pubsub_subscription.bucket_sensor_wake`)
 **destroyed** and the relay **created** (`google_workflows_workflow.bucket_sensor_relay[0]`,
 `google_eventarc_trigger.bucket_sensor_relay["<name>"]`, and two grants). There
