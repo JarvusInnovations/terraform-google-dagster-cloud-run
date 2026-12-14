@@ -1,0 +1,94 @@
+# Deploy on merge (README.md beside .github/, step 8). An example file: it runs
+# only once copied into your own repository at this same path, which is the
+# path tf/main.tf's deploy identity admits.
+#
+# A merge to main that touches the pipeline or its image calls this module's
+# reusable workflow, which builds the three images at the commit (tagged with
+# its full SHA, reusing any already pushed for it), rolls the service and
+# every labelled Job to them by digest, verifies, and comments on the merged
+# pull request. It never runs tofu and never reads a secret. A change to a
+# schedule or a sensor still needs a `tofu apply` after the merge.
+#
+# Pin the workflow at the same tag as the module in tf/main.tf, and move both
+# together.
+#
+# Repository variables (Settings > Secrets and variables > Actions >
+# Variables), from `tofu output` in tf/:
+#   DAGSTER_DEPLOY_WIF_PROVIDER     deploy_workload_identity_provider
+#   DAGSTER_DEPLOY_SERVICE_ACCOUNT  deploy_service_account_email
+#   DAGSTER_URL                     optional: dagster_url, for the sign-in check below
+#
+# Rollback: run it by hand with `sha` set to the last good commit.
+name: Deploy Dagster
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - my_pipeline/**
+      - deploy/**
+      - Containerfile
+      - pyproject.toml
+      - uv.lock
+      - bucket_sensor.py
+      - cloud_scheduler.py
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full commit SHA on this branch to deploy (to roll back: the last good one). Empty: the branch head."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+# One deploy at a time, never cancelled mid-roll.
+concurrency:
+  group: deploy-dagster
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/workflows/deploy.yml@v0.6.0
+    with:
+      # From tf/terraform.tfvars: project_id, region, artifact_registry_repository, name_prefix.
+      project: my-project
+      region: us-central1
+      image_repository: us-central1-docker.pkg.dev/my-project/dagster
+      name_prefix: dagster
+      containerfile: Containerfile
+      context: .
+      workload_identity_provider: ${{ vars.DAGSTER_DEPLOY_WIF_PROVIDER }}
+      service_account: ${{ vars.DAGSTER_DEPLOY_SERVICE_ACCOUNT }}
+      sha: ${{ inputs.sha }}
+
+  # After a deploy, a request with no credentials must be sent to Google
+  # sign-in (or refused), never answered by Dagster: at the run.app address the
+  # roll read back, and at DAGSTER_URL when set. IAP answers before the
+  # service, so this wakes nothing. It needs no credentials.
+  sign-in:
+    name: Check the sign-in gate
+    needs: deploy
+    if: needs.deploy.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      DAGSTER_URL: ${{ vars.DAGSTER_URL }}
+      RUN_APP_URL: ${{ needs.deploy.outputs.url }}
+    steps:
+      - name: Probe without credentials
+        run: |
+          set -uo pipefail
+          status=0
+          for url in "${RUN_APP_URL%/}" "${DAGSTER_URL%/}"; do
+            [ -n "$url" ] || continue
+            out=$(curl -sS -o /dev/null --max-time 30 -w '%{http_code} %{redirect_url}' "$url/" 2>/dev/null) || out="000 "
+            code=${out%% *}; redirect=${out#* }
+            case "$code:$redirect" in
+              30[237]:https://accounts.google.com/*|401:*|403:*) echo "- $url: HTTP $code, sent to sign-in" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+              *) echo "::error::$url answered HTTP $code without credentials. Is IAP on?"; status=1 ;;
+            esac
+          done
+          exit $status
