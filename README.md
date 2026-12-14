@@ -326,12 +326,16 @@ Copy a file under `incoming/` in the sensor's bucket with the instance scaled
 to zero (`gcloud storage cp <file> gs://<bucket>/incoming/`). The bucket's
 notification wakes the instance, the `landing_files` tick shows in the UI and
 one run of `ingest_file` launches. `nightly_report` fires at 6:00 New York
-time without waking anything until it queues its run.
+time without waking anything until it queues its run. To fire it now, run its
+Cloud Scheduler job by hand (`tofu output schedule_scheduler_job_names` names
+it); see [Schedules on Cloud Scheduler](#schedules-on-cloud-scheduler) for
+what a forced run fires.
 
 ### 10. Tear it down
 
-See [Tearing it down](#tearing-it-down): two buckets must be emptied first,
-and some names stay reserved for weeks after deletion.
+See [Tearing it down](#tearing-it-down): two buckets must be emptied first
+(emptying the state bucket deletes Dagster's run history), and some names
+stay reserved for weeks after deletion.
 
 ## Module source and versions
 
@@ -658,6 +662,10 @@ Cloud Scheduler's retries (3) only cover starting it. A tick that fails is
 retried by the Job (3 task retries); the kit's `max_tick_retries` (default 5)
 lets Dagster re-evaluate the failed tick on each. A tick missed past the
 schedule's next cron time is gone: Dagster fires only the latest missed time.
+To test a schedule without waiting, run its Cloud Scheduler job by hand
+(`gcloud scheduler jobs run <job> --location=<region>`): the tick fires the
+latest past cron time not yet fired, not "now", so a second forced run before
+the next cron time launches nothing, which is not a failure.
 
 **Upgrading Dagster.** The scheduler class and the tick use Dagster APIs with
 no stability promise. Before upgrading Dagster, run the kit's tests on the new
