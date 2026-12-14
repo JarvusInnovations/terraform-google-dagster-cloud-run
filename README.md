@@ -74,18 +74,7 @@ at rest).
   without a user login, as below.
 - `docker`, [`uv`](https://docs.astral.sh/uv/), `git`, and OpenTofu or
   Terraform ≥ 1.6.
-- An Artifact Registry Docker repository in your region. Set these once, in
-  the shell you run every later step in; `AR_REPO` is any name you choose:
-
-  ```sh
-  export PROJECT=<project> REGION=<region> AR_REPO=dagster
-  gcloud artifacts repositories create "$AR_REPO" --repository-format=docker \
-    --location="$REGION" --project="$PROJECT"
-  gcloud auth configure-docker "$REGION-docker.pkg.dev"
-  ```
-
-The sensor's bucket is not a prerequisite: the example's `main.tf` creates it
-(step 7).
+- An Artifact Registry Docker repository in your region (below).
 
 **No `gcloud` user login?** Every `gcloud` command that calls a Google Cloud
 API in this walk-through and in [Tearing it down](#tearing-it-down) also runs
@@ -108,6 +97,23 @@ start failing to authenticate. It must be a real file: a process
 substitution (`<(...)`) is a pipe that can be read only once, and gcloud
 has been seen to fail with one. Docker's push (step 5) and the UI (step 8)
 have their own ways without a user login.
+
+Then set these once, in the shell you run every later step in (`AR_REPO` is
+any name you choose), and create the repository:
+
+```sh
+export PROJECT=<project> REGION=<region> AR_REPO=dagster
+gcloud artifacts repositories create "$AR_REPO" --repository-format=docker \
+  --location="$REGION" --project="$PROJECT"
+gcloud auth configure-docker "$REGION-docker.pkg.dev"   # with a gcloud user login only
+```
+
+`gcloud auth configure-docker` makes Docker ask `gcloud` for credentials,
+which works only with a `gcloud` user login. Without one, skip it and log
+Docker in with a token at the push (step 5).
+
+The sensor's bucket is not a prerequisite: the example's `main.tf` creates it
+(step 7).
 
 ### 2. Enable the APIs
 
@@ -138,7 +144,9 @@ with bucket sensors, with `deploy_identity`, and for one option of step 8:
 an ID token minted by impersonating a service account
 (`--impersonate-service-account`), which also needs
 `roles/iam.serviceAccountTokenCreator` on that account (Owner does not
-include it).
+include it). The checks in step 9 also read Cloud Logging and Cloud
+Monitoring (`logging.googleapis.com`, `monitoring.googleapis.com`), which a
+new project has enabled by default.
 
 ### 3. Lay out your project
 
@@ -270,26 +278,25 @@ docker rm -f check-code-server check-webserver check-daemon check-gcs && docker 
 ```
 
 The bucket sensor's tick logs an error here (no Pub/Sub subscription is
-set outside Cloud Run); that is expected. Then push:
+set outside Cloud Run); that is expected.
 
-```sh
-for image in webserver daemon code-server; do docker push "$REGISTRY/dagster-$image:$TAG"; done
-```
-
-`gcloud auth configure-docker` makes Docker ask `gcloud` for credentials, so
-a push fails with "error getting credentials" when `gcloud` has no valid user
-login. Log Docker in with an access token instead (any identity that may
-write to the repository; this one is from your Application Default
-Credentials):
+Without a `gcloud` user login (you skipped `configure-docker` in step 1),
+first log Docker in with an access token (any identity that may write to the
+repository; this one is from your Application Default Credentials):
 
 ```sh
 gcloud auth application-default print-access-token \
   | docker login -u oauth2accesstoken --password-stdin "https://$REGION-docker.pkg.dev"
 ```
 
-If `configure-docker` already added a `credHelpers` entry for that host to
-`~/.docker/config.json`, Docker keeps using the helper; remove the entry, or
-run the login and push with a separate `DOCKER_CONFIG` directory.
+If `configure-docker` was run on this machine before, it left a `credHelpers`
+entry for that host in `~/.docker/config.json`, Docker keeps using the helper,
+and the push fails with "error getting credentials"; remove the entry, or run
+the login and push with a separate `DOCKER_CONFIG` directory. Then push:
+
+```sh
+for image in webserver daemon code-server; do docker push "$REGISTRY/dagster-$image:$TAG"; done
+```
 
 ### 6. Export the schedule and the sensor
 
@@ -341,17 +348,22 @@ grants.
 ### 8. Open the UI
 
 The service is private: no IAP, no public access. With `gcloud` logged in as
-an identity that may invoke it (Owner may; otherwise grant yourself
-`roles/run.invoker` on the service), proxy it to `http://127.0.0.1:8080`:
+an identity that may invoke it, proxy it to `http://127.0.0.1:8080` and open
+that in a browser. The service's name is your `name_prefix` (`dagster` by
+default). Owner may invoke it; any other identity needs `roles/run.invoker`
+on the service, which an Owner grants with the first command:
 
 ```sh
-gcloud run services proxy <name_prefix> --region=<region> --project=<project>
+gcloud run services add-iam-policy-binding <name_prefix> --region="$REGION" --project="$PROJECT" \
+  --member=user:<you@example.com> --role=roles/run.invoker
+gcloud run services proxy <name_prefix> --region="$REGION" --project="$PROJECT"
 ```
 
-The service's name is your `name_prefix` (`dagster` by default). Without a
-`gcloud` user login on your machine:
+Without a `gcloud` user login on your machine, a **browser** reaches the UI
+only two ways: through Cloud Shell, or by turning on IAP. The ID-token route
+in between is for scripts (`curl`, a health check), not for a browser:
 
-- Run the same command in [Cloud Shell](https://shell.cloud.google.com),
+- Run the same proxy command in [Cloud Shell](https://shell.cloud.google.com),
   which is already logged in as you, and open port 8080 with its Web Preview.
 - Or talk to the service directly, without the proxy, with an **ID token**
   (not an access token) of any identity that holds `roles/run.invoker` on the
@@ -378,7 +390,10 @@ The service's name is your `name_prefix` (`dagster` by default). Without a
   `curl -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$URL"`.
   With no `gcloud` user login but Application Default Credentials of a user
   (`gcloud auth application-default login`), refreshing them returns an ID
-  token as well, which Cloud Run accepts for that user:
+  token as well (its audience is the ADC's OAuth client, not the service
+  URL). Cloud Run accepted such a token in a walk-through of this quick
+  start, but we found no Google documentation that promises it; prefer the
+  options above where you can:
   `TOKEN=$(uv run --quiet --no-project --with 'google-auth[requests]' python -c 'import google.auth, google.auth.transport.requests as r; c, _ = google.auth.default(); c.refresh(r.Request()); print(c.id_token)')`.
   With a `path_prefix`, put it before `/server_info` and `/graphql`. Every
   such request wakes an `on-demand` instance and restarts its idle window
@@ -1422,14 +1437,17 @@ compute logs. Copy out what you want to keep, then:
 
 ```sh
 gcloud storage rm --recursive --all-versions \
-  "gs://<name_prefix>-logs-$PROJECT/**" "gs://<name_prefix>-state-$PROJECT/**"
+  "gs://<name_prefix>-logs-$PROJECT/**" "gs://<name_prefix>-state-$PROJECT/**" \
+  "gs://<sensor bucket>/**"
 tofu destroy
 ```
 
-(Those are the default names; `tofu output state_bucket_name` and the
-`logs_bucket_name` you passed say otherwise.) A sensor bucket you created in
-the same root module needs the same (the example's
-`tofu output sensor_bucket_names` lists them). If a destroy stops at a bucket, empty
+Those are the default names; `tofu output state_bucket_name` and the
+`logs_bucket_name` you passed say otherwise, and `tofu output sensor_bucket_names`
+lists the sensor buckets the example created (leave out a sensor bucket the
+root module did not create). A bucket that is already empty makes the command
+end with "The following URLs matched no objects or files" and a non-zero exit
+status. That is harmless: the other buckets are still emptied. If a destroy stops at a bucket, empty
 it and run `tofu destroy` again: what was already destroyed stays destroyed.
 A state bucket you passed by name (`create = false`) is not deleted: the
 destroy removes only the module's grants on it, and the state stays in it.
@@ -1458,6 +1476,11 @@ The destroy does not touch what the module never created:
 - the bucket a sensor watches, unless you created it in this root module (the
   module only removes its notification);
 - the generated `*.auto.tfvars.json` files and your `terraform.tfvars`;
+- the registry credential `docker login` stored in your Docker config
+  (`~/.docker/config.json`, or the `DOCKER_CONFIG` directory you used):
+  `docker logout "$REGION-docker.pkg.dev"`;
+- the access-token file, if you made one in step 1:
+  `rm "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE" && unset CLOUDSDK_AUTH_ACCESS_TOKEN_FILE`;
 - the APIs you enabled, and the logs Cloud Logging already holds (they expire
   with its retention).
 
