@@ -1,0 +1,35 @@
+# On a pull request (README.md beside .github/, step 7): build the code-server
+# image (not pushed) and fail when the committed tf/schedules.auto.tfvars.json
+# or tf/bucket_sensors.auto.tfvars.json differs from a fresh export of the
+# definitions, so a schedule or sensor change cannot merge with a stale map.
+# Needs no Google credentials. An example file: it runs only once copied into
+# your own repository.
+name: Check Dagster exports
+
+on:
+  pull_request:
+    paths:
+      - my_pipeline/**
+      - deploy/**
+      - tf/*.auto.tfvars.json
+      - Containerfile
+      - pyproject.toml
+      - uv.lock
+      - bucket_sensor.py
+      - cloud_scheduler.py
+
+permissions:
+  contents: read
+
+jobs:
+  exports:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # The same tag as the module in tf/main.tf and the deploy workflow.
+      - uses: JarvusInnovations/terraform-google-dagster-cloud-run/.github/actions/export-check@v0.6.0
+        with:
+          module: my_pipeline.definitions
+          code_location: pipeline
+          schedules_file: tf/schedules.auto.tfvars.json
+          bucket_sensors_file: tf/bucket_sensors.auto.tfvars.json

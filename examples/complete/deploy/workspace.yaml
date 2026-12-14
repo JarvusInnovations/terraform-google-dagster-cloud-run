@@ -1,0 +1,10 @@
+# Dagster workspace: kit/workspace.yaml.tmpl as shipped. One gRPC entry per
+# code location; `pipeline` is the code_locations key in tf/main.tf, and the
+# module sets CODE_SERVER_HOST_PIPELINE (root README, "Workspace coupling
+# rule").
+load_from:
+  - grpc_server:
+      host:
+        env: CODE_SERVER_HOST_PIPELINE
+      port: 3030
+      location_name: pipeline

@@ -35,6 +35,8 @@ Terraform Registry standard module layout:
 ```
 main.tf, variables.tf, outputs.tf, versions.tf, ...   # module at repo root
 examples/
+├── complete/                # the one the README leads with: a whole consumer repository
+│                            #   (pipeline, Containerfile, deploy/, tf/, deploy-on-merge caller)
 ├── consolidated-starter/    # minimal single-location starter (the cost-floor rung)
 ├── ondemand-no-sql/         # on-demand, no SQL database, state bucket (nothing at rest)
 ├── split-production/        # full split topology, IAP ingress
@@ -45,6 +47,18 @@ kit/                         # deployment kit (incl. bucket_sensor.py + tests/) 
 .github/actions/             # build, roll, export-check: the pieces deploy.yml is made of
 specs/  plans/               # specops
 ```
+
+`examples/complete/` is the example the README's "start here" points at, and
+the only one laid out as the consumer's own repository rather than a Terraform
+root alone: copied whole, it is a project that deploys. It combines the
+headline pieces: `on-demand` with no SQL database (`dagster-gcs-storage` from
+PyPI and a state bucket), Google sign-in through IAP with an optional custom
+hostname, one Dagster-native schedule fired by GCP-native Cloud Scheduler, one
+GCP-native bucket sensor, and deploy on merge through a caller of `.github/workflows/deploy.yml` pinned at a release
+tag (an example file inside the directory, not a workflow of this repository).
+Its Terraform root is `examples/complete/tf/`. It depends on nothing private:
+this repository, PyPI and public base images. Its README is the walk-through
+from an empty project to a run launched by a dropped file.
 
 ## Deploy workflow and actions
 
@@ -80,13 +94,16 @@ names the module creates.
 ## CI
 
 Every PR runs: `tofu fmt -check -recursive`, `tofu validate` at root and in each
-example, `tofu test` (offline, mocked providers, under `tests/` and any
+example's Terraform root, `tofu test` (offline, mocked providers, under `tests/` and any
 example's `tests/`), the kit's Python tests (`kit/tests/`, Google clients
 faked, on the lock's Dagster and on the oldest Dagster the kit supports), a
 build of the kit's image targets that loads the Dagster instance in each with
 the kit's scheduler switched on and starts each as the module does (once with
 the Cloud SQL template's storage dropped, once with the bucket-state template
-against a storage emulator), and `tofu plan` of each example against a sandbox project when
+against a storage emulator, and once from `examples/complete/`'s own build
+context, its lock and its `deploy/` files, against the same emulator), a check
+that the complete example's exported schedule and sensor maps match a fresh
+export and that its `Containerfile` is the kit's, and `tofu plan` of each example against a sandbox project when
 credentials are available. A release is a semver tag on `main`.
 
 ## Versioning & distribution

@@ -1,7 +1,103 @@
 # terraform-google-dagster-cloud-run
 
-Deploy open-source [Dagster](https://dagster.io) on Google Cloud Run — fully
-serverless, no GKE cluster, no VMs.
+A Terraform/OpenTofu module that deploys open-source
+[Dagster](https://dagster.io) on Google Cloud Run: no GKE cluster, no VMs.
+In its `on-demand` mode with no SQL database, nothing runs between uses. A
+visit to the UI, a schedule's time or a file landing in a bucket starts it,
+and it scales back to zero about 15 minutes later. Each run executes in its
+own Cloud Run Job.
+
+**What it costs at rest: storage only, usually under $1 a month** for that
+setup. There is no instance, database or load balancer to pay for. What
+remains is Dagster's state and logs in two buckets (a few megabytes), your
+images in Artifact Registry (about $0.10 per GB a month beyond the first
+0.5 GB) and Cloud Scheduler jobs beyond the three free per billing account
+($0.10 each a month). A wake of the default instance costs about $0.022.
+These are list prices before any free tier; the always-on modes and Cloud SQL
+cost more ([Deployment modes](#deployment-modes),
+[Bucket sensors](#bucket-sensors) for the arithmetic).
+
+## Start here
+
+**[`examples/complete`](examples/complete/)** **(unreleased)** is a whole
+repository to copy: scale to zero, state in a bucket with no database,
+Google sign-in (IAP) on your own hostname, one schedule fired by Cloud
+Scheduler, one bucket sensor, and deploy on merge through this repository's
+workflow. Its README walks from an empty project to a run launched by a file
+you drop in a bucket. It is on `main`, not in `v0.6.0`, the release its
+module source and workflows pin.
+
+For the same instance without sign-in or deploy on merge, the
+[quick start](#quick-start-scale-to-zero-no-sql-database) below is shorter,
+and newcomers have followed it to a working deployment.
+[Tearing it down](#tearing-it-down) removes either.
+
+### How the cost at rest stays this low, and what it costs you
+
+Four things keep nothing running between uses:
+
+- **Scale to zero.** `on-demand` puts the webserver, daemon and code server
+  in one Cloud Run service with no minimum instance. Each run executes in its
+  own Cloud Run Job and keeps going after the service scales down.
+- **No database.** Dagster's runs, event log and schedule state live in a
+  bucket through `dagster-gcs-storage`, so there is no Cloud SQL instance to
+  pay for by the hour.
+- **Schedule automation.** Schedules stay fully Dagster-native: you declare
+  an ordinary Dagster schedule, and its history, next tick and UI toggle work
+  as usual. Each one is synced to a GCP-native Cloud Scheduler job, which
+  fires it through a short tick Job with the instance at zero and wakes the
+  instance only when the tick queues a run.
+- **Sensor automation.** A Dagster-native sensor is evaluated by the Dagster
+  daemon, and with no full-time daemon it runs only while the instance happens
+  to be up. So the kit provides GCP-native bucket sensors instead: the bucket
+  announces each file through Pub/Sub, and that wakes the instance (behind
+  IAP, through an Eventarc trigger and a small workflow). The wake brings up
+  the daemon sidecar for Cloud Run's idle window, and the daemon evaluates the
+  sensor, which pulls the file's event from its subscription and launches the
+  run. The daemon has to be part of the instance, but it never has to run
+  around the clock.
+
+The tradeoffs:
+
+- **Dagster-native sensors need an always-on daemon.** A Dagster-native
+  sensor (a custom `@sensor`, asset, multi-asset, run status or run failure
+  sensors, automation conditions), and backfills, advance only while someone
+  has the UI open or a wake keeps the instance up (Cloud Run's idle window,
+  about 15 minutes). For them to work as designed, run an always-on mode
+  ([Deployment modes](#deployment-modes)). A queued run waits for the next
+  wake.
+- **Cold start.** A woken instance takes a minute or two before it serves
+  or starts a run. In the walk-throughs, a dropped file's run finished about
+  50 seconds after the upload.
+- **A busy bucket defeats it.** Every event restarts the idle window, so a
+  bucket written to more often than about every 15 minutes keeps the
+  instance up all day. That costs about what an always-on instance does.
+- **The storage backend is experimental.** It suits hundreds to a few
+  thousand runs. It has no concurrency pools and no dynamic partitions, and
+  a hard kill can lose a couple of seconds of log events
+  ([Running without Cloud SQL](#running-without-cloud-sql)).
+- **A missed schedule tick is gone.** A tick that fails past the schedule's
+  next cron time is not run late. Dagster fires only the latest missed time.
+
+**Automation types in `on-demand`.** All of these assume the daemon sidecar
+(`ondemand_daemon = "sidecar"`, the default). With `ondemand_daemon = "none"`
+nothing evaluates a sensor, and a plan with bucket sensors fails; schedules
+still fire, with Dagster's default run coordinator.
+
+| Type | Fires with the instance at zero? | Status |
+| --- | --- | --- |
+| GCP-native bucket sensor (the kit's `bucket_sensor`), `OBJECT_FINALIZE` (new or overwritten object, the default) | Yes: the bucket's notification wakes the instance | Proven on real deployments, without IAP and behind IAP |
+| GCP-native bucket sensor, `OBJECT_METADATA_UPDATE`, `OBJECT_DELETE`, `OBJECT_ARCHIVE` | Yes, by the same notification | Covered by the kit's unit tests and the module's mocked tests; not tested on a real deployment |
+| Dagster-native schedule, fired through Cloud Scheduler | Yes | Proven on real deployments |
+| Dagster-native sensors: a custom `@sensor`, asset and multi-asset sensors, run status and run failure sensors, automation conditions | No: evaluated only while the instance is up | Not tested with this module or the bucket storage backend |
+| Sensors that add dynamic partitions | n/a | Not supported by the bucket storage backend |
+
+**Pieces without this module:** the no-database storage backend is its own
+package on PyPI,
+[`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/). The
+Cloud Scheduler schedules and the bucket sensor are two files in
+[`kit/`](kit/) (`cloud_scheduler.py`, `bucket_sensor.py`), not yet offered as
+packages of their own.
 
 > **Status: pre-1.0.** Extracted from two production deployments. Interfaces
 > may change between minor versions until `v1.0.0`.
@@ -16,10 +112,8 @@ serverless, no GKE cluster, no VMs.
 > The examples below pin `v0.6.0`. How to pin a version, with Terraform or
 > OpenTofu: [Module source and versions](#module-source-and-versions).
 
-**Start here:** [Quick start: scale to zero, no SQL database](#start-here-scale-to-zero-no-sql-database)
-walks through the headline setup from an empty project to a run launched by
-a file landing in a bucket, and [Tearing it down](#tearing-it-down) removes
-it again.
+Below: what the module deploys, the quick start, then the reference for its
+inputs and for running, deploying and removing it.
 
 ## What it deploys
 
@@ -39,13 +133,14 @@ and optionally a state bucket for object-storage run storage, Cloud Scheduler
 wake-ups for `on-demand` mode, and per-run-worker GCS HMAC keys for
 DuckDB/dbt-duckdb `gs://` writes.
 
-## Start here: scale to zero, no SQL database
+## Quick start: scale to zero, no SQL database
 
-The headline setup: the `on-demand` topology (one Cloud Run service that
-scales to zero), no SQL database, one Dagster schedule fired by Cloud
-Scheduler and one bucket sensor. The files come from
+The `on-demand` topology (one Cloud Run service that scales to zero), no SQL
+database, one Dagster schedule fired by Cloud Scheduler and one bucket
+sensor, with the UI private (no sign-in) and images moved by `tofu apply`. The files come from
 [`examples/ondemand-no-sql/`](examples/ondemand-no-sql/); this section is the
-whole walk-through.
+whole walk-through. For Google sign-in, your own hostname and deploy on
+merge, follow [`examples/complete`](examples/complete/) instead.
 
 With no SQL database, Dagster keeps its run, event-log and schedule state in
 the state bucket through
@@ -515,7 +610,7 @@ deliberately.
 
 ## Usage: Cloud SQL, consolidated, IAP
 
-A fuller example than the [quick start](#start-here-scale-to-zero-no-sql-database):
+A fuller example than the [quick start](#quick-start-scale-to-zero-no-sql-database):
 Cloud SQL for storage, the always-on `consolidated` topology, and the UI
 behind IAP.
 
@@ -547,10 +642,12 @@ module "dagster" {
 }
 ```
 
-Start from [`examples/`](examples/): `consolidated-starter` (minimal, cheapest
-with Cloud SQL), `ondemand-no-sql` (scale to zero, no SQL database: nothing
-at rest), `split-production` (IAP, multi-location-ready), `private-proxy` (UI
-behind your own reverse proxy).
+Start from [`examples/`](examples/): `complete` **(unreleased)** (scale to zero, no SQL
+database, IAP on a hostname, a schedule, a bucket sensor and deploy on merge;
+the one to start from), `consolidated-starter` (minimal, cheapest with Cloud
+SQL), `ondemand-no-sql` (scale to zero, no SQL database: nothing at rest),
+`split-production` (IAP, multi-location-ready), `private-proxy` (UI behind
+your own reverse proxy).
 
 ## Deployment modes
 
@@ -585,7 +682,7 @@ its run, event-log and schedule state in object storage. Paired with
 `deployment_mode = "on-demand"`, the whole instance then costs nothing at rest
 beyond the objects it stores. Start from
 [`examples/ondemand-no-sql`](examples/ondemand-no-sql/) and the
-[quick start](#start-here-scale-to-zero-no-sql-database).
+[quick start](#quick-start-scale-to-zero-no-sql-database).
 
 **The backend.** The kit supports
 [`dagster-gcs-storage`](https://pypi.org/project/dagster-gcs-storage/)
@@ -721,11 +818,11 @@ wakes.
 
 ### Schedules on Cloud Scheduler
 
-A Dagster schedule can fire from Cloud Scheduler with no daemon and, in
-`on-demand`, with the instance at zero. It stays an ordinary Dagster schedule:
-the tick and the run are written as the daemon writes them, the UI shows its
-history and next tick, and the UI toggle switches it on and off. It works the
-same in every mode.
+A Dagster-native schedule can fire from GCP-native Cloud Scheduler with no
+daemon and, in `on-demand`, with the instance at zero. It stays an ordinary
+Dagster schedule: the tick and the run are written as the daemon writes them,
+the UI shows its history and next tick, and the UI toggle switches it on and
+off. It works the same in every mode.
 
 **Declare it once, in Python**, as any Dagster schedule. **Export it at deploy
 time** from the code-server image you just built, with the kit's
@@ -835,9 +932,11 @@ Measure yours in the tick Job's execution history.
 
 ### Bucket sensors
 
-A bucket sensor starts a run when a file lands in a Cloud Storage bucket, with
-nobody opening the UI and no timer. It works in every mode; in `on-demand` the
-bucket's own notification wakes the instance.
+A GCP-native bucket sensor starts a run when a file lands in a Cloud Storage
+bucket, with nobody opening the UI and no timer. It works in every mode; in
+`on-demand` the bucket's own notification wakes the instance, and the daemon
+sidecar the wake brings up evaluates the sensor. A Dagster-native sensor
+would see nothing until something else woke the instance.
 
 **Declare it once, in Python**, with the kit's decorator
 ([`kit/bucket_sensor.py`](kit/bucket_sensor.py), copied to your build context
@@ -1184,6 +1283,8 @@ verifies and comments on the merged pull request. The module supplies the
 other half: a keyless identity for that workflow (`deploy_identity`) and plans
 that read the images the workflow rolled instead of rolling them back
 (`images_from = "live"`). Set both; neither implies the other.
+[`examples/complete`](examples/complete/) **(unreleased)** sets both and ships
+its calling workflow.
 
 ### Inputs and outputs
 

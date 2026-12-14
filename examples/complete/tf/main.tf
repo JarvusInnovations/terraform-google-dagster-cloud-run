@@ -1,0 +1,214 @@
+# The complete example (README.md beside tf/ is the walk-through).
+#
+# - on-demand: one Cloud Run service (webserver, daemon sidecar, code server)
+#   that scales to zero; each run in its own Cloud Run Job execution.
+# - No SQL database: Dagster's state in a private bucket the module creates,
+#   read by dagster-gcs-storage (../deploy/dagster.yaml).
+# - Google sign-in: IAP on the service for one Google Workspace domain, and
+#   optionally the UI on your own hostname through a Cloud Run domain mapping.
+# - One schedule fired by Cloud Scheduler and one bucket sensor, both declared
+#   in ../my_pipeline/definitions.py and exported into the *.auto.tfvars.json
+#   files here.
+# - Deploy on merge: a keyless deploy identity for
+#   ../.github/workflows/deploy-dagster.yml, and images_from = "live" so a plan
+#   reads the images that workflow rolled instead of rolling them back.
+
+terraform {
+  required_version = ">= 1.6.0"
+
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = ">= 7.0"
+    }
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = ">= 7.0"
+    }
+  }
+}
+
+provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+provider "google-beta" {
+  project = var.project_id
+  region  = var.region
+}
+
+locals {
+  iap_enabled = var.iap_allowed_domain != null
+}
+
+# The project number, which IAP needs; read only when IAP is on and
+# project_number is not given. The read needs the Cloud Resource Manager API.
+data "google_project" "this" {
+  count = local.iap_enabled && var.project_number == null ? 1 : 0
+
+  project_id = var.project_id
+}
+
+# A hostname on a service that only answers callers with roles/run.invoker
+# would answer no browser: the hostname needs sign-in.
+resource "terraform_data" "hostname_needs_sign_in" {
+  count = var.hostname != null ? 1 : 0
+
+  lifecycle {
+    precondition {
+      condition     = local.iap_enabled
+      error_message = "hostname is set without iap_allowed_domain. Set iap_allowed_domain too, or leave hostname null."
+    }
+  }
+}
+
+# The buckets the bucket sensors watch, one per name in the exported
+# bucket_sensors.auto.tfvars.json, so the name is typed once: LANDING_BUCKET in
+# ../my_pipeline/definitions.py. create_sensor_buckets = false when they exist
+# already. Only the apply needs a bucket to exist (the module creates a
+# notification on it); the plan reads nothing from it. It must be empty before
+# a destroy.
+resource "google_storage_bucket" "sensor" {
+  for_each = var.create_sensor_buckets ? {
+    for s in values(var.bucket_sensors) : s.bucket => coalesce(s.bucket_project, var.project_id)...
+  } : {}
+
+  name                        = each.key
+  project                     = each.value[0]
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  labels                      = var.labels
+
+  lifecycle {
+    precondition {
+      condition     = each.key != "my-landing-bucket"
+      error_message = "The bucket sensor still watches the example's placeholder bucket, my-landing-bucket. Set LANDING_BUCKET in my_pipeline/definitions.py to a new, globally unique bucket name, rebuild the code-server image and re-run the bucket sensor export (README, steps 3 and 5)."
+    }
+  }
+}
+
+locals {
+  # The exported sensors, with each created bucket's name read back from the
+  # bucket resource, so the module's notification waits for the bucket (root
+  # README, "Bucket sensors").
+  bucket_sensors = {
+    for name, sensor in var.bucket_sensors : name => merge(sensor, {
+      bucket = try(google_storage_bucket.sensor[sensor.bucket].name, sensor.bucket)
+    })
+  }
+}
+
+module "dagster" {
+  source = "../../.." # your copy: "github.com/JarvusInnovations/terraform-google-dagster-cloud-run?ref=v0.6.0" (OpenTofu), or "JarvusInnovations/dagster-cloud-run/google" with version = "~> 0.6" (Terraform); see the root README's "Module source and versions"
+
+  project_id  = var.project_id
+  region      = var.region
+  name_prefix = var.name_prefix
+  labels      = var.labels
+
+  # No cloud_sql_connection_name: nothing Cloud SQL-related is created.
+  deployment_mode = "on-demand"
+  ondemand_daemon = "sidecar"
+
+  # Private, uniform access, public access prevention, no lifecycle rule: it
+  # holds the run history. ../deploy/dagster.yaml reads the prefix.
+  state_bucket = {
+    create = true
+    prefix = "dagster"
+  }
+
+  # Sign-in: IAP on the service lets the Workspace domain's accounts in, at the
+  # run.app URL and at the hostname alike. Null keeps the service private
+  # (reach it with `gcloud run services proxy`).
+  iap_allowed_domain = var.iap_allowed_domain
+  project_number     = local.iap_enabled ? coalesce(var.project_number, one(data.google_project.this[*].number)) : null
+  public_ingress     = false
+
+  # A Cloud Run domain mapping for the hostname: no standing cost. The
+  # applying identity must have verified the domain (README, step 8).
+  custom_domain = var.hostname
+
+  # Generated by the kit's exports (README, step 5); never edit those files.
+  bucket_sensors = local.bucket_sensors
+  schedules      = var.schedules
+
+  # Images: given once to bootstrap, then left null, so each plan reads what
+  # the deploy workflow rolled (root README, "What images_from = live does").
+  images_from     = "live"
+  webserver_image = var.webserver_image
+  daemon_image    = var.daemon_image
+  code_locations = {
+    pipeline = {
+      image             = var.code_server_image
+      module_name       = "my_pipeline.definitions"
+      port              = 3030
+      run_worker_cpu    = var.run_worker_cpu
+      run_worker_memory = var.run_worker_memory
+    }
+  }
+
+  # The keyless identity ../.github/workflows/deploy-dagster.yml deploys with,
+  # admitted only from that file on the given branches (root README, "The
+  # deploy identity").
+  deploy_identity = var.github_repository == null ? null : {
+    repository       = var.github_repository
+    branches         = var.deploy_branches
+    workflow         = ".github/workflows/deploy-dagster.yml"
+    image_repository = var.artifact_registry_repository
+  }
+}
+
+output "dagster_url" {
+  description = "Where to open the UI: the hostname when set, else the run.app URL (behind sign-in with IAP; without IAP use `gcloud run services proxy`)"
+  value       = var.hostname != null ? "https://${var.hostname}" : module.dagster.webserver_url
+}
+
+output "webserver_url" {
+  description = "The service's run.app URL"
+  value       = module.dagster.webserver_url
+}
+
+output "service_name" {
+  description = "The Cloud Run service (webserver, daemon and code server)"
+  value       = module.dagster.webserver_service_name
+}
+
+output "images" {
+  description = "The image each input is planned with and where it came from: given, or read from what runs (live)"
+  value       = module.dagster.images
+}
+
+output "deploy_workload_identity_provider" {
+  description = "The DAGSTER_DEPLOY_WIF_PROVIDER repository variable. Null without github_repository"
+  value       = module.dagster.deploy_workload_identity_provider
+}
+
+output "deploy_service_account_email" {
+  description = "The DAGSTER_DEPLOY_SERVICE_ACCOUNT repository variable. Null without github_repository"
+  value       = module.dagster.deploy_service_account_email
+}
+
+output "sensor_bucket_names" {
+  description = "The buckets this root module created for the bucket sensors (create_sensor_buckets)"
+  value       = keys(google_storage_bucket.sensor)
+}
+
+output "state_bucket_name" {
+  value = module.dagster.state_bucket_name
+}
+
+output "logs_bucket_name" {
+  value = module.dagster.logs_bucket_name
+}
+
+output "schedule_scheduler_job_names" {
+  description = "Cloud Scheduler jobs per schedule, for `gcloud scheduler jobs run`"
+  value       = module.dagster.schedule_scheduler_job_names
+}
+
+output "run_worker_job_names" {
+  description = "Must match ../deploy/dagster.yaml's job_name_by_code_location"
+  value       = module.dagster.run_worker_job_names
+}
