@@ -1080,9 +1080,9 @@ of any deploy identity.
    IAM Credentials and Security Token Service APIs on
    (`iamcredentials.googleapis.com`, `sts.googleapis.com`). The applying
    identity needs to create custom roles (`iam.roles.create`) and Workload
-   Identity pools. A pool or custom role you delete stays reserved for about
-   30 days (pools) or 7 to 37 days (roles), so re-creating one under the same
-   `name_prefix` in that window fails.
+   Identity pools. A pool or custom role you delete keeps its id reserved for
+   weeks (see [Tearing it down](#tearing-it-down)), so re-creating one under
+   the same `name_prefix` in that window fails.
 3. Remove the image inputs. A plan now reads them and shows no change.
 4. Store the two outputs where the calling workflow reads them, e.g. as
    repository variables:
@@ -1202,6 +1202,52 @@ the next deploy.
 
 Set `deploy_identity = null` and apply: the pool, provider, account and every
 grant are destroyed. Delete or disable the calling workflow too.
+
+## Tearing it down
+
+`tofu destroy` removes what the module created, with three things to know
+first. Run it from the root module you applied, with the same inputs (the
+`terraform.tfvars` and the generated `*.auto.tfvars.json` files in place).
+
+**1. Empty the buckets first.** The logs bucket and a module-created state
+bucket have `force_destroy = false`, so deleting a bucket that still holds
+objects fails the destroy. The state bucket holds Dagster's run history and
+the logs bucket the compute logs; copy out what you want to keep, then:
+
+```sh
+gcloud storage rm --recursive "gs://<name_prefix>-logs-<project>/**" "gs://<name_prefix>-state-<project>/**"
+tofu destroy
+```
+
+(Those are the default names; `tofu output state_bucket_name` and the
+`logs_bucket_name` you passed say otherwise.) A sensor bucket you created in
+the same root module needs the same. If a destroy stops at a bucket, empty
+it and run `tofu destroy` again: what was already destroyed stays destroyed.
+
+**2. Some names stay reserved after deletion.** Re-applying with the same
+`name_prefix` soon after a destroy fails where Google Cloud keeps a deleted
+id reserved:
+
+| Deleted | Created when | Reserved for | Source |
+| --- | --- | --- | --- |
+| Custom roles `<name_prefix>_schedule_toggle`, `<name_prefix>_deploy_list_jobs` | with `schedules` (unless `schedule_pause_role = false`); with `deploy_identity` | Undeletable for 7 days; permanently deleted 7 to 14 days after the request; the id can be used again only after that, up to 44 days after the deletion | [Creating and managing custom roles](https://cloud.google.com/iam/docs/creating-custom-roles) (read 2026-12-13) |
+| Workload Identity pool `<name_prefix>-deploy` and its provider | with `deploy_identity` | 30 days, during which it can be undeleted and its id cannot be reused | [Manage workload identity pools and providers](https://cloud.google.com/iam/docs/manage-workload-identity-pools-providers) (read 2026-12-13) |
+
+Inside that window, pick another `name_prefix`, or undelete the role or pool
+(`gcloud iam roles undelete`, `gcloud iam workload-identity-pools undelete`)
+and `tofu import` it. Service accounts, secrets, buckets and the Cloud Run
+resources can be re-created under the same names straight away.
+
+**3. What is left outside Terraform.** The destroy does not touch what the
+module never created:
+
+- your images, and the Artifact Registry repository that holds them (it
+  bills for storage): `gcloud artifacts repositories delete <repository> --location=<region>`;
+- the bucket a sensor watches, unless you created it in this root module (the
+  module only removes its notification);
+- the generated `*.auto.tfvars.json` files and your `terraform.tfvars`;
+- the APIs you enabled, and the logs Cloud Logging already holds (they expire
+  with its retention).
 
 ## Upgrading: moved resources
 
