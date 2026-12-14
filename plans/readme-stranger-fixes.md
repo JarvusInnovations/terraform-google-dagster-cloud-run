@@ -168,6 +168,11 @@ and publishing the storage backend
     and `Code server was interrupted`, both read from Dagster 1.13.33's
     source (`_daemon/controller.py`, `_cli/api.py`). Step 9 also says a
     forced run after midnight New York fires the previous day's 6:00.
+  - Teardown, from the live run: a `jq` fallback for the sensor bucket
+    names where a root module lacks `sensor_bucket_names`, and a "Confirm
+    in the project" list by `name_prefix` (each command run read-only
+    against an unrelated project), with the custom role left listed as
+    deleted for its reserved window.
   - A first forced schedule run fires the latest due cron time once: a
     new kit test proves it. `iamcredentials` and Token Creator (which
     Owner lacks, read from the role) are stated for the impersonation
