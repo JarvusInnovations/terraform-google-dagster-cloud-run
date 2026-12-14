@@ -41,21 +41,38 @@ jobs:
           done
 
   kit:
-    name: Kit tests
+    name: Kit tests (dagster ${{ matrix.dagster }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The lock's Dagster, and the older releases dagster-gcs-storage admits
+        # (1.13.31 to 1.13.33): the kit's floor (kit/pyproject.toml) is the bottom of
+        # that range, so the kit's tests must pass there too.
+        dagster: [locked, "1.13.31", "1.13.32"]
+    env:
+      DAGSTER: ${{ matrix.dagster }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
+      - name: Install the kit's locked environment, then the Dagster under test
+        working-directory: kit
+        run: |
+          uv sync --locked
+          if [ "$DAGSTER" != locked ]; then uv pip install "dagster==$DAGSTER"; fi
+          uv pip list | grep -E '^dagster '
+
       - name: Kit unit tests (Google clients faked, no credentials)
         working-directory: kit
-        run: uv run --locked pytest
+        run: uv run --no-sync pytest
 
       # What the export-check action does inside the code-server image, run here with the
       # kit's own environment against the example's definitions: a committed map that
       # matches a fresh export passes, and a stale one fails.
       - name: Export check against examples/ondemand-no-sql
+        if: matrix.dagster == 'locked'
         working-directory: kit
         run: |
           set -euo pipefail
@@ -75,18 +92,27 @@ jobs:
           fi
 
   kit-image:
-    name: Kit image check
+    name: Kit image check (${{ matrix.template }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # cloud-sql: kit/dagster.yaml.tmpl with its storage block dropped
+        # (Dagster's default storage), since Postgres needs a database.
+        # bucket-state: kit/dagster-bucket-state.yaml.tmpl as shipped, with
+        # dagster-gcs-storage from PyPI (the fixture's lock), against the
+        # fake-gcs-server storage emulator the package's own CI uses.
+        template: [cloud-sql, bucket-state]
+    env:
+      TEMPLATE: ${{ matrix.template }}
     steps:
       - uses: actions/checkout@v7
 
       # Builds the kit's three Containerfile targets from a consumer-shaped context
       # (the example's package, the kit's two modules at the root, the kit's
       # templates with the scheduler switch on) and loads the Dagster instance in
-      # each, as the webserver, daemon and run worker do at start. The storage block
-      # is dropped (Dagster's default storage) since Postgres needs a database; the
-      # fake credentials only let the run launcher build its client, nothing calls
-      # Google.
+      # each, as the webserver, daemon and run worker do at start. The fake
+      # credentials only let the Google clients be built; nothing calls Google.
       - name: Assemble a build context with the scheduler switch on
         run: |
           set -euo pipefail
@@ -95,27 +121,61 @@ jobs:
           cp -r examples/ondemand-no-sql/my_pipeline "$ctx/"
           cp kit/Containerfile kit/cloud_scheduler.py kit/bucket_sensor.py "$ctx/"
           cp kit/workspace.yaml.tmpl "$ctx/deploy/workspace.yaml"
-          sed -e 's/^# scheduler:/scheduler:/' -e '/^scheduler:/,/^$/s/^#   /  /' \
-            kit/dagster.yaml.tmpl \
-            | awk '/^storage:/{skip=1; next} skip && /^  /{next} {skip=0; print}' \
-            > "$ctx/deploy/dagster.yaml"
+          switch_on() { sed -e 's/^# scheduler:/scheduler:/' -e '/^scheduler:/,/^$/s/^#   /  /' "$1"; }
+          if [ "$TEMPLATE" = bucket-state ]; then
+            switch_on kit/dagster-bucket-state.yaml.tmpl > "$ctx/deploy/dagster.yaml"
+            grep -q '^    module: dagster_gcs_storage$' "$ctx/deploy/dagster.yaml"
+          else
+            switch_on kit/dagster.yaml.tmpl \
+              | awk '/^storage:/{skip=1; next} skip && /^  /{next} {skip=0; print}' \
+              > "$ctx/deploy/dagster.yaml"
+          fi
           grep -q '^  module: cloud_scheduler$' "$ctx/deploy/dagster.yaml" || {
-            echo "::error::Could not switch the scheduler block on in kit/dagster.yaml.tmpl"; exit 1; }
+            echo "::error::Could not switch the scheduler block on in the template"; exit 1; }
           printf '.venv/\n' > "$ctx/.dockerignore"
           printf '{"type":"authorized_user","client_id":"ci","client_secret":"ci","refresh_token":"ci"}' \
             > "$RUNNER_TEMP/fake-adc.json"
+          # One network for every container, so the targets reach the emulator by name.
+          docker network create kit-check
+
+      # The bucket the module would create, on an emulator: the backend talks to
+      # STORAGE_EMULATOR_HOST with anonymous credentials, and so does the compute-log
+      # manager's client. Flags as in dagster-gcs-storage's CI, with the host name the
+      # containers use.
+      - name: Start the storage emulator with the state and logs buckets
+        if: matrix.template == 'bucket-state'
+        run: |
+          set -euo pipefail
+          docker run -d --name fake-gcs --network kit-check -p 127.0.0.1:4443:4443 \
+            fsouza/fake-gcs-server:1.56.1 -scheme http -backend memory -port 4443 -public-host fake-gcs:4443
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:4443/storage/v1/b >/dev/null 2>&1 && break; sleep 1; done
+          for bucket in ci-state ci; do
+            curl -fsS -X POST -H 'Content-Type: application/json' \
+              "http://127.0.0.1:4443/storage/v1/b?project=ci" -d "{\"name\":\"$bucket\"}" >/dev/null
+          done
+          {
+            echo "STORAGE_EMULATOR_HOST=http://fake-gcs:4443"
+            echo "DAGSTER_STATE_BUCKET=ci-state"
+            echo "DAGSTER_STATE_PREFIX=dagster"
+          } > "$RUNNER_TEMP/storage.env"
 
       - name: Build each target and load the instance in it
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/kit-image"
+          touch "$RUNNER_TEMP/storage.env"
           for target in webserver daemon code-server; do
             echo "=== $target"
             docker build -q -f "$ctx/Containerfile" --target "$target" -t "kit-$target" "$ctx"
-            docker run --rm \
+            docker run --rm --network kit-check \
               -v "$RUNNER_TEMP/fake-adc.json:/adc.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
               -e GCP_PROJECT_ID=ci -e GCP_REGION=us-central1 -e DAGSTER_LOGS_BUCKET=ci \
-              "kit-$target" dagster instance info
+              --env-file "$RUNNER_TEMP/storage.env" \
+              "kit-$target" dagster instance info | tee "$RUNNER_TEMP/info-$target.txt"
+            if [ "$TEMPLATE" = bucket-state ]; then
+              grep -q '^run_storage: GCSRunStorage' "$RUNNER_TEMP/info-$target.txt" || {
+                echo "::error::$target did not load dagster-gcs-storage"; exit 1; }
+            fi
           done
           # The code server and run worker import the definitions, which import the
           # kit's bucket_sensor; from outside /opt/dagster only the image's path finds it.
@@ -133,7 +193,7 @@ jobs:
           set -euo pipefail
           env_args=(-v "$RUNNER_TEMP/fake-adc.json:/adc.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json
             -e GCP_PROJECT_ID=ci -e GCP_REGION=us-central1 -e DAGSTER_LOGS_BUCKET=ci
-            -e CODE_SERVER_HOST_PIPELINE=localhost)
+            --env-file "$RUNNER_TEMP/storage.env" -e CODE_SERVER_HOST_PIPELINE=localhost)
           wait_for() { # name, command...
             local name=$1; shift
             for _ in $(seq 1 60); do
@@ -145,7 +205,7 @@ jobs:
             done
             docker logs "$name"; echo "::error::$name did not come up"; return 1
           }
-          docker run -d --name code-server "${env_args[@]}" kit-code-server \
+          docker run -d --name code-server --network kit-check "${env_args[@]}" kit-code-server \
             dagster api grpc --host 0.0.0.0 --port 3030 --module-name my_pipeline.definitions
           wait_for code-server dagster api grpc-health-check --port 3030
           # The webserver and daemon share the code server's network, so the
@@ -160,6 +220,43 @@ jobs:
             docker logs daemon; echo "::error::the daemon exited"; exit 1
           fi
           docker logs daemon 2>&1 | tail -5
+
+      # With bucket state, the containers share state through the bucket and nothing
+      # else: the daemon's heartbeats, and a run the tick Job's command (in its own
+      # container, as on Cloud Run) queues for the example's schedule, are read back
+      # by the webserver. The daemon is stopped first (SIGTERM, so its buffered
+      # writes flush), so nothing tries to launch the run with the fake credentials.
+      - name: Fire the tick and read the state back from the bucket
+        if: matrix.template == 'bucket-state'
+        run: |
+          set -euo pipefail
+          docker stop daemon >/dev/null
+          docker run --rm --network kit-check \
+            -v "$RUNNER_TEMP/fake-adc.json:/adc.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
+            -e GCP_PROJECT_ID=ci -e GCP_REGION=us-central1 --env-file "$RUNNER_TEMP/storage.env" \
+            kit-code-server python -m cloud_scheduler tick --module my_pipeline.definitions \
+            --code-location pipeline --schedule nightly_report 2>&1 | tee "$RUNNER_TEMP/tick.txt"
+          grep -q 'schedule nightly_report: runs \[' "$RUNNER_TEMP/tick.txt" || {
+            echo "::error::the tick fired no run"; exit 1; }
+          if grep -q 'INFO alembic' "$RUNNER_TEMP/tick.txt"; then echo "::error::the tick logged alembic INFO lines"; exit 1; fi
+          objects() { curl -fsS "http://127.0.0.1:4443/storage/v1/b/ci-state/o?prefix=$1" | jq -r '.items // [] | .[].name'; }
+          for prefix in dagster/runs/ dagster/schedules/ticks/ dagster/daemons/heartbeats/; do
+            count=$(objects "$prefix" | wc -l)
+            echo "$prefix: $count object(s)"
+            [ "$count" -gt 0 ] || { echo "::error::nothing under gs://ci-state/$prefix"; exit 1; }
+          done
+          if objects "" | grep -v '^dagster/'; then echo "::error::state written outside the prefix"; exit 1; fi
+          docker exec webserver python -c '
+          import json, urllib.request
+          query = "{ runsOrError { ... on Runs { results { runId status tags { key value } } } } instance { daemonHealth { allDaemonStatuses { daemonType healthy } } } }"
+          req = urllib.request.Request("http://127.0.0.1:3000/graphql", json.dumps({"query": query}).encode(), {"Content-Type": "application/json"})
+          data = json.load(urllib.request.urlopen(req))["data"]
+          print(json.dumps(data, indent=1))
+          runs = [r for r in data["runsOrError"]["results"] if {"key": "dagster/schedule_name", "value": "nightly_report"} in r["tags"]]
+          assert len(runs) == 1, "the webserver does not see exactly one run of nightly_report"
+          assert runs[0]["status"] == "QUEUED", runs[0]["status"]
+          assert any(d["healthy"] for d in data["instance"]["daemonHealth"]["allDaemonStatuses"]), "no healthy daemon heartbeat"
+          '
 
   deploy-script:
     name: Deploy script tests
