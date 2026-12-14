@@ -26,6 +26,10 @@ Requirements:
   execute_run`), which do not add the working directory to the path, must import
   them too. CI builds the three targets with the scheduler switch on and loads the
   Dagster instance in each.
+- `workspace.yaml` is in the working directory (`/opt/dagster`) as well as in
+  `DAGSTER_HOME`: `dagster-webserver` and `dagster-daemon run` read it from the
+  working directory, and the module starts them with no `-w`. CI starts each
+  target with the module's container command and waits until it serves.
 - The same image set works in every deployment mode — mode is a Terraform concern,
   never baked into the image.
 - Image tagging/pushing is the consumer's CI's job. Deploys flow through
