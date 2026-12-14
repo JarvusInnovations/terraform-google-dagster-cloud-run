@@ -87,6 +87,8 @@ and publishing the storage backend
 - [x] Kit pytest passes (`uv run --locked pytest`, 87 tests); the new mode tests fail without the fix
 - [x] `tofu fmt -check -recursive`, `tofu validate` at the root and in each example, `tofu test` at the root and in `examples/ondemand-no-sql`, the deploy script tests and the offline plan checks pass
 - [x] `tofu init` with the short registry source fails against registry.opentofu.org and the Git source with `?ref=v0.5.0` succeeds (scratch directory, deleted)
+- [x] The example creates the sensor bucket from the exported name, refuses the placeholder, and plans 32 resources as shipped (mocked `tofu test -verbose`)
+- [x] A forced tick on a fresh deployment fires the latest due cron time once (kit test)
 - [x] The same-root sensor bucket pattern plans, and `tofu graph` shows the module's `bucket_sensors` input depending on the bucket
 - [x] No private identifiers in the diff, commit messages or PR body
 - [ ] A fresh newcomer walk-through reaches a working deployment with no detour except the unpublished backend
@@ -131,6 +133,40 @@ and publishing the storage backend
     says that emptying or destroying the state bucket deletes Dagster's run
     history. No `force_destroy` input in this PR (a follow-up in
     `storage-package-release`).
+- A second walk-through from this branch, public material only, reached a
+  clean plan and apply with no blocker. Its friction, as handled here:
+  - Release wording: the README is written for `v0.6.0`, the release this
+    PR becomes (`~> 0.6`, `?ref=v0.6.0`, the kit cloned at the tag); the
+    top note holds on any branch or tag, and the `(unreleased)` marks of
+    what ships in it are gone. The tag is cut after the merge, not here.
+  - The sensor's bucket: `examples/ondemand-no-sql/main.tf` creates one
+    bucket per name in the exported JSON (`create_sensor_buckets`, default
+    on), so the name is typed once, in the decorator, and passes it to the
+    module through a `locals` map. There is nothing left for the JSON and
+    the tfvars to agree on; instead a precondition refuses the
+    definitions' placeholder `my-landing-bucket`. The mocked test covers
+    the placeholder, an existing bucket and a created one; `tofu graph`
+    shows the module's `bucket_sensors` input depending on the bucket.
+  - Expected plan: 32 to add for the example as shipped (from the mocked
+    plan; the live test's plan said the same), 31 without the bucket.
+  - Image tag: a date tag on every build; `git rev-parse` in a directory
+    that is not its own repository returned the enclosing one's commit.
+  - No user login: `--access-token-file` / `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE`
+    checked against gcloud 593's own help and `gcloud config get`; a
+    process substitution worked here for one command but failed in the
+    walk-through, so the README asks for a real file. An ID token from a
+    user's ADC refresh (google-auth) is the fourth way to the UI.
+  - Checking without the UI: Job executions (gcloud and REST), Logging
+    filters, the instance-count metric, and the wait after an apply (Cloud
+    Run starts the new revision's instance and keeps an idle one up to 15
+    minutes, with no setting). The commands were run read-only against an
+    unrelated project to check their syntax.
+  - A first forced schedule run fires the latest due cron time once: a
+    new kit test proves it. `iamcredentials` and Token Creator (which
+    Owner lacks, read from the role) are stated for the impersonation
+    option. `AR_REPO`, `labels`, `tofu plan -concise -out`, `curl -s`.
+  - Not added: a REST or Terraform form of `gcloud services enable`; the
+    access token file covers it.
 - OpenTofu can also fetch from the Terraform Registry with the explicit host
   (`registry.terraform.io/JarvusInnovations/dagster-cloud-run/google`); the
   README does not suggest it, because that registry's terms address use with
