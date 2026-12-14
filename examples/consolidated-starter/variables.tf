@@ -26,7 +26,7 @@ variable "iap_allowed_domain" {
 }
 
 variable "code_locations" {
-  description = "Code locations — consolidated mode requires exactly one entry"
+  description = "Code locations — consolidated mode requires exactly one entry. No default: the code-server image is yours"
   type = map(object({
     image             = string
     module_name       = string
@@ -34,15 +34,6 @@ variable "code_locations" {
     run_worker_cpu    = string
     run_worker_memory = string
   }))
-  default = {
-    pipeline = {
-      image             = "us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-code-server:latest"
-      module_name       = "my_pipeline.definitions"
-      port              = 3030
-      run_worker_cpu    = "1"
-      run_worker_memory = "2Gi"
-    }
-  }
 }
 
 variable "deployment_mode" {

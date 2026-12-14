@@ -38,8 +38,9 @@ provider "google-beta" {
 module "dagster" {
   source = "../.." # registry consumers: JarvusInnovations/dagster-cloud-run/google
 
-  project_id = var.project_id
-  region     = var.region
+  project_id  = var.project_id
+  region      = var.region
+  name_prefix = var.name_prefix
 
   # No cloud_sql_connection_name: nothing Cloud SQL-related is created.
   deployment_mode = "on-demand"

@@ -151,7 +151,8 @@ jobs:
           tofu plan -input=false \
             -var project_id=example-project \
             -var webserver_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-webserver:latest \
-            -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest
+            -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest \
+            -var 'code_locations={pipeline={image="us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-code-server:latest",module_name="my_pipeline.definitions",port=3030,run_worker_cpu="1",run_worker_memory="2Gi"}}'
 
       - name: On-demand single-location plan succeeds
         working-directory: examples/consolidated-starter
@@ -160,19 +161,18 @@ jobs:
             -var deployment_mode=on-demand \
             -var project_id=example-project \
             -var webserver_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-webserver:latest \
-            -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest
+            -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest \
+            -var 'code_locations={pipeline={image="us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-code-server:latest",module_name="my_pipeline.definitions",port=3030,run_worker_cpu="1",run_worker_memory="2Gi"}}'
 
-      # The example's generated bucket sensor reads the Cloud Storage service
-      # agent at plan, which needs real credentials, so it is emptied here; the
-      # example's mocked tofu test plans it instead.
+      # Plans the documented terraform.tfvars.example as given. The example's
+      # generated bucket sensor reads the Cloud Storage service agent at plan,
+      # which needs real credentials, so it is emptied here; the example's mocked
+      # tofu test plans it instead.
       - name: On-demand no-SQL plan succeeds
         working-directory: examples/ondemand-no-sql
         run: |
           tofu init -backend=false -input=false
-          tofu plan -input=false \
-            -var project_id=example-project \
-            -var webserver_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-webserver:latest \
-            -var daemon_image=us-docker.pkg.dev/EXAMPLE/EXAMPLE/dagster-daemon:latest \
+          tofu plan -input=false -var-file=terraform.tfvars.example \
             -var 'wake_schedules=["55 5 * * *"]' \
             -var 'bucket_sensors={}'
 

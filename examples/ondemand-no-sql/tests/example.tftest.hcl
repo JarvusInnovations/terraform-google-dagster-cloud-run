@@ -25,8 +25,18 @@ mock_provider "google-beta" {
 
 variables {
   project_id      = "example-project"
+  region          = "us-central1"
   webserver_image = "example.invalid/webserver:1"
   daemon_image    = "example.invalid/daemon:1"
+  code_locations = {
+    pipeline = {
+      image             = "example.invalid/code-server:1"
+      module_name       = "my_pipeline.definitions"
+      port              = 3030
+      run_worker_cpu    = "1"
+      run_worker_memory = "2Gi"
+    }
+  }
 }
 
 run "plans_with_the_exported_bucket_sensor" {
