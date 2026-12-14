@@ -1264,17 +1264,34 @@ grant are destroyed. Delete or disable the calling workflow too.
 
 ## Tearing it down
 
-`tofu destroy` removes what the module created, with three things to know
-first. Run it from the root module you applied, with the same inputs (the
-`terraform.tfvars` and the generated `*.auto.tfvars.json` files in place).
+`tofu destroy` removes what the module created. Run it from the root module
+you applied, with the same inputs (the `terraform.tfvars` and the generated
+`*.auto.tfvars.json` files in place), in this order:
 
-**1. Empty the buckets first.** The logs bucket and a module-created state
-bucket have `force_destroy = false`, so deleting a bucket that still holds
-objects fails the destroy. The state bucket holds Dagster's run history and
-the logs bucket the compute logs; copy out what you want to keep, then:
+1. Stop new writes: let an `on-demand` instance scale to zero and pause the
+   schedules' Cloud Scheduler jobs
+   (`gcloud scheduler jobs pause <job> --location=<region>`), so no tick, run
+   or wake writes to the buckets while you empty them.
+2. Copy out what you want to keep, then empty the logs and state buckets
+   ([Empty the buckets](#empty-the-buckets-first)).
+3. `tofu destroy`.
+4. Delete what the module never created
+   ([What is left outside Terraform](#what-is-left-outside-terraform)).
+
+Some names stay reserved for weeks afterwards
+([Names reserved after deletion](#names-reserved-after-deletion)).
+
+### Empty the buckets first
+
+The logs bucket and a module-created state bucket have
+`force_destroy = false`, so deleting a bucket that still holds objects fails
+the destroy. The state bucket holds **Dagster's run history**
+(every run, its event log, schedule and sensor state): emptying it, or
+destroying it, deletes that history for good. The logs bucket holds the
+compute logs. Copy out what you want to keep, then:
 
 ```sh
-gcloud storage rm --recursive "gs://<name_prefix>-logs-<project>/**" "gs://<name_prefix>-state-<project>/**"
+gcloud storage rm --recursive --all-versions "gs://<name_prefix>-logs-<project>/**" "gs://<name_prefix>-state-<project>/**"
 tofu destroy
 ```
 
@@ -1282,10 +1299,13 @@ tofu destroy
 `logs_bucket_name` you passed say otherwise.) A sensor bucket you created in
 the same root module needs the same. If a destroy stops at a bucket, empty
 it and run `tofu destroy` again: what was already destroyed stays destroyed.
+A state bucket you passed by name (`create = false`) is not deleted: the
+destroy removes only the module's grants on it, and the state stays in it.
 
-**2. Some names stay reserved after deletion.** Re-applying with the same
-`name_prefix` soon after a destroy fails where Google Cloud keeps a deleted
-id reserved:
+### Names reserved after deletion
+
+Re-applying with the same `name_prefix` soon after a destroy fails where
+Google Cloud keeps a deleted id reserved:
 
 | Deleted | Created when | Reserved for | Source |
 | --- | --- | --- | --- |
@@ -1297,8 +1317,9 @@ Inside that window, pick another `name_prefix`, or undelete the role or pool
 and `tofu import` it. Service accounts, secrets, buckets and the Cloud Run
 resources can be re-created under the same names straight away.
 
-**3. What is left outside Terraform.** The destroy does not touch what the
-module never created:
+### What is left outside Terraform
+
+The destroy does not touch what the module never created:
 
 - your images, and the Artifact Registry repository that holds them (it
   bills for storage): `gcloud artifacts repositories delete <repository> --location=<region>`;
