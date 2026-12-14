@@ -1,0 +1,86 @@
+# Dagster instance for the complete example: kit/dagster-bucket-state.yaml.tmpl
+# with the scheduler switch on and a retention block added. Baked into every
+# image as $DAGSTER_HOME/dagster.yaml (Containerfile). Runtime values come from
+# environment variables the module sets on every container and Job (root
+# README, "Environment variables the module sets").
+#
+# Two lines name the module's name_prefix ("dagster" here, tf/variables.tf):
+# the run-worker Job `dagster-run-worker-pipeline` and the scheduler's
+# `name_prefix: dagster`. Change both if you change name_prefix. The location
+# key `pipeline` must match tf/main.tf's code_locations key and
+# deploy/workspace.yaml.
+
+# Runs, event log, schedules, sensors and daemon heartbeats in the module's
+# state bucket, through dagster-gcs-storage (experimental; read its "Status
+# and limits"). DAGSTER_STATE_PREFIX is set because tf/main.tf sets
+# state_bucket.prefix. No concurrency pools or dynamic partitions with this
+# backend.
+storage:
+  custom:
+    module: dagster_gcs_storage
+    class: GCSDagsterStorage
+    config:
+      bucket:
+        env: DAGSTER_STATE_BUCKET
+      prefix:
+        env: DAGSTER_STATE_PREFIX
+
+# Each run in its own Cloud Run Job execution, so it keeps running after the
+# instance scales to zero.
+run_launcher:
+  module: dagster_contrib_gcp.cloud_run.run_launcher
+  class: CloudRunRunLauncher
+  config:
+    project:
+      env: GCP_PROJECT_ID
+    region:
+      env: GCP_REGION
+    job_name_by_code_location:
+      pipeline: dagster-run-worker-pipeline
+    run_timeout: 86400
+
+# Runs wait in a queue the daemon sidecar drains while the instance is up. A
+# schedule's tick that queues a run wakes the instance (through IAP with an
+# access token), so the daemon starts it.
+run_coordinator:
+  module: dagster.core.run_coordinator
+  class: QueuedRunCoordinator
+  config:
+    max_concurrent_runs: 10
+
+# Schedules fired by Cloud Scheduler through the module's tick Job, not by the
+# daemon (root README, "Schedules on Cloud Scheduler"). The UI toggle also
+# pauses and resumes the schedule's Cloud Scheduler jobs, found by name_prefix.
+scheduler:
+  module: cloud_scheduler
+  class: CloudSchedulerScheduler
+  config:
+    project:
+      env: GCP_PROJECT_ID
+    region:
+      env: GCP_REGION
+    name_prefix: dagster
+
+# Step stdout and stderr in the module's logs bucket (objects deleted after 30
+# days).
+compute_logs:
+  module: dagster_gcp.gcs.compute_log_manager
+  class: GCSComputeLogManager
+  config:
+    bucket:
+      env: DAGSTER_LOGS_BUCKET
+    prefix: compute_logs
+
+# Keep the state bucket's tick history bounded: every read that lists it pays
+# for each object. Skipped sensor ticks (most of them) go after a week.
+retention:
+  schedule:
+    purge_after_days: 90
+  sensor:
+    purge_after_days:
+      skipped: 7
+      failure: 30
+      success: -1
+
+telemetry:
+  enabled: false
